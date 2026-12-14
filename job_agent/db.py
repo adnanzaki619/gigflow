@@ -7,6 +7,7 @@ from pathlib import Path
 
 # Stages of an application (kit WORKFLOW step 6).
 STAGES = (
+    "intake",
     "analysis",
     "proposal sent",
     "proposal approved",
@@ -20,7 +21,7 @@ STAGES = (
     "closed",
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _stage_list = ", ".join(f"'{s}'" for s in STAGES)
 
@@ -83,8 +84,33 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _update_stage_check(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return conn
+
+
+def _update_stage_check(conn: sqlite3.Connection) -> None:
+    """Rebuild `applications` if its CHECK constraint is older than STAGES."""
+    old = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'applications'").fetchone()[0]
+    if all(f"'{s}'" in old for s in STAGES):
+        return
+    start = SCHEMA.index("CREATE TABLE IF NOT EXISTS applications")
+    create = SCHEMA[start : SCHEMA.index(";", start)].replace(
+        "IF NOT EXISTS applications", "applications_new"
+    )
+    conn.execute("PRAGMA foreign_keys = OFF")  # other tables point at applications
+    try:
+        conn.executescript(f"""
+            BEGIN;
+            {create};
+            INSERT INTO applications_new SELECT * FROM applications;
+            DROP TABLE applications;
+            ALTER TABLE applications_new RENAME TO applications;
+            CREATE INDEX idx_applications_stage ON applications(stage);
+            COMMIT;
+        """)
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 def add_event(conn: sqlite3.Connection, application_id: str | None, kind: str, detail: str = "") -> None:

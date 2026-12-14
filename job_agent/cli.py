@@ -8,9 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, answers, db, guard, tracker
+from . import __version__, answers, db, guard, intake, tracker
 from .brain import find_claude_cli
-from .config import REPO_ROOT, ConfigError, load_settings
+from .config import REPO_ROOT, ROOT_ENV_VAR, ConfigError, load_settings
 from .profile import load_profile
 
 
@@ -30,6 +30,7 @@ def cmd_doctor(_: argparse.Namespace) -> int:
     if s.profile_path.is_file():
         load_profile(s.profile_path)
         print("profile: valid")
+    print(f"job search folder: {s.job_search_root or 'not configured'}")
     cli = find_claude_cli()
     print(f"claude CLI: {cli or 'NOT on PATH'}")
     return 0
@@ -37,6 +38,24 @@ def cmd_doctor(_: argparse.Namespace) -> int:
 
 def _conn():
     return db.connect(load_settings().db_path)
+
+
+def cmd_intake(a: argparse.Namespace) -> int:
+    try:
+        s = load_settings()
+        if s.job_search_root is None:
+            raise ConfigError(f"No job search folder configured. Set {ROOT_ENV_VAR} or job_search_root.")
+        result = intake.intake(db.connect(s.db_path), s.job_search_root, a.url, variant=a.variant,
+                               company=a.company, title=a.title, location=a.location, board=a.board)
+    except (ConfigError, intake.IntakeError) as e:
+        print(f"intake: ERROR {e}")
+        return 1
+    print(f"{result.application_id}: stage intake")
+    print(f"folder: {result.folder}")
+    print(f"posting text: {'saved in posting.md' if result.has_text else 'TODO (M2c), see archive folder'}")
+    for line in result.messages:
+        print(f"note: {line}")
+    return 0
 
 
 def cmd_import_tracker(a: argparse.Namespace) -> int:
@@ -73,6 +92,14 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="job-agent")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="show configuration and checks").set_defaults(fn=cmd_doctor)
+    s = sub.add_parser("intake", help="make the job folder for a posting link (no model call)")
+    s.add_argument("url")
+    s.add_argument("--variant", choices=intake.VARIANTS, default="android")
+    s.add_argument("--company", default="")
+    s.add_argument("--title", default="")
+    s.add_argument("--location", default="")
+    s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
+    s.set_defaults(fn=cmd_intake)
     s = sub.add_parser("import-tracker", help="import a tracker CSV into the database")
     s.add_argument("csv", type=Path)
     s.set_defaults(fn=cmd_import_tracker)

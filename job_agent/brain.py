@@ -11,12 +11,17 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 
 ERROR_TEXT_LIMIT = 500
+
+# `--tools ""` removes every built-in tool; the other flags keep MCP servers,
+# CLAUDE.md files, hooks, plugins and saved sessions out of the call.
+ISOLATION_FLAGS = ("--tools", "", "--strict-mcp-config", "--safe-mode", "--no-session-persistence")
 
 
 class BrainError(Exception):
@@ -104,8 +109,12 @@ class ClaudeCodeBrain:
         return find_claude_cli(self.executable) is not None
 
     def build_command(self, *, system: str | None = None, model: str | None = None) -> list[str]:
-        """The command line; the prompt itself goes to stdin."""
-        cmd = [self.executable, "-p", "--output-format", "json"]
+        """The command line; the prompt itself goes to stdin.
+
+        Prompts can carry untrusted text, so the model gets no tools, no MCP servers,
+        no local customizations, and the session is not saved.
+        """
+        cmd = [self.executable, "-p", "--output-format", "json", *ISOLATION_FLAGS]
         if model or self.default_model:
             cmd += ["--model", model or self.default_model]
         if system:
@@ -132,14 +141,17 @@ class ClaudeCodeBrain:
         attempts = 2 if self.retry_on_timeout else 1
         for attempt in range(1, attempts + 1):
             try:
-                return subprocess.run(
-                    cmd,
-                    input=prompt,
-                    capture_output=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=self.timeout_seconds,
-                )
+                # An empty temporary folder: no repository or project files around the call.
+                with tempfile.TemporaryDirectory(prefix="job-agent-", ignore_cleanup_errors=True) as cwd:
+                    return subprocess.run(
+                        cmd,
+                        input=prompt,
+                        capture_output=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=self.timeout_seconds,
+                        cwd=cwd,
+                    )
             except subprocess.TimeoutExpired as exc:
                 if attempt == attempts:
                     message = f"No reply within {self.timeout_seconds} s ({attempts} attempt(s))"

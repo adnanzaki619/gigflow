@@ -14,6 +14,7 @@ from job_agent.brain import (
     BrainOutputError,
     BrainTimeoutError,
     ClaudeCodeBrain,
+    ISOLATION_FLAGS,
     StubBrain,
     find_claude_cli,
 )
@@ -63,7 +64,7 @@ def test_stub_replies_in_order():
 
 def test_claude_command_line():
     b = ClaudeCodeBrain(default_model="sonnet")
-    assert b.build_command() == ["claude", "-p", "--output-format", "json", "--model", "sonnet"]
+    assert b.build_command() == ["claude", "-p", "--output-format", "json", *ISOLATION_FLAGS, "--model", "sonnet"]
     cmd = b.build_command(system="Be brief.", model="opus")
     assert cmd[-4:] == ["--model", "opus", "--append-system-prompt", "Be brief."]
 
@@ -72,10 +73,33 @@ def test_ask_sends_prompt_on_stdin_and_parses_json(run):
     run.reply(envelope("  Hello there \n"))
     assert ClaudeCodeBrain().ask("secret prompt \u00e9") == "Hello there"
     cmd, kwargs = run.calls[0]
-    assert cmd == ["/bin/claude", "-p", "--output-format", "json", "--model", "sonnet"]
+    assert cmd == ["/bin/claude", "-p", "--output-format", "json", *ISOLATION_FLAGS, "--model", "sonnet"]
     assert kwargs["input"] == "secret prompt \u00e9"
     assert kwargs["encoding"] == "utf-8"
     assert kwargs["timeout"] == 300
+
+
+def test_call_has_no_tools():
+    cmd = ClaudeCodeBrain().build_command()
+    assert cmd[cmd.index("--tools") + 1] == ""
+    assert cmd[cmd.index("--tools") + 2].startswith("--")
+    assert {"--strict-mcp-config", "--safe-mode", "--no-session-persistence"} <= set(cmd)
+
+
+def test_call_runs_in_an_empty_temporary_folder(monkeypatch):
+    seen = {}
+
+    def fake(cmd, **kwargs):
+        cwd = Path(kwargs["cwd"])
+        seen["cwd"] = cwd
+        seen["empty"] = cwd.is_dir() and not any(cwd.iterdir())
+        return subprocess.CompletedProcess(cmd, 0, envelope(), "")
+
+    monkeypatch.setattr(brain.subprocess, "run", fake)
+    ClaudeCodeBrain().ask("p")
+    assert seen["empty"]
+    assert not seen["cwd"].exists()
+    assert not seen["cwd"].resolve().is_relative_to(Path(__file__).resolve().parent.parent)
 
 
 def test_ask_passes_model_system_and_timeout(run):
