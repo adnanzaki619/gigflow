@@ -1,0 +1,7 @@
+#!/bin/sh
+# job-agent privacy guard (installed by `job-agent install-hooks`)
+root="$(git rev-parse --show-toplevel)"
+py="$root/.venv/Scripts/python.exe"
+[ -x "$py" ] || py="$root/.venv/bin/python"
+[ -x "$py" ] || py="python"
+exec "$py" -m job_agent.guard --message-file "$1"

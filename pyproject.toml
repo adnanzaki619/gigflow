@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "job-agent"
+version = "0.1.0"
+description = "A human-in-the-loop job application agent: tailors, drafts, fills, and waits for your click."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["PyYAML>=6"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+job-agent = "job_agent.cli:main"
+
+[tool.setuptools]
+packages = ["job_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

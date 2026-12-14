@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Private data never lives here; block it anyway if someone copies it in.
+*.sqlite3
+*.db
+.env
+.job-agent.toml
+private/
+data/

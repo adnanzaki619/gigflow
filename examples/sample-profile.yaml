@@ -1,0 +1,76 @@
+# Sample profile and standing answers. Every value here is made up.
+# A real profile lives in your private data folder as profile.yaml (same schema).
+# The value "ask" means: the agent pauses and asks you.
+version: 1
+
+contact:
+  full_name: Alex Example
+  first_name: Alex
+  middle_name: ""
+  last_name: Example
+  preferred_name: Alex
+  email: alex@example.com
+  phone: "+1 555 010 0199"
+  linkedin: https://www.linkedin.com/in/example
+  github: https://github.com/example
+
+location:
+  city: Springfield
+  region: Ontario
+  country: Canada
+  willing_to_relocate_in_country: true
+  willing_to_relocate_abroad: "yes, if the employer sponsors the visa"
+
+work_authorization:
+  canada:
+    authorized: true
+    needs_sponsorship_now_or_future: false
+  united_states:
+    authorized: false
+    needs_sponsorship: true
+
+availability:
+  start_date: immediately
+  notice_period: none
+
+work_preferences:
+  work_mode: any            # on site, hybrid, remote
+  travel: any amount
+
+reason_for_leaving:
+  long: "My contract ended, and I am looking for a team where I can grow."
+  short: "Contract ended."
+
+experience:
+  current_employer: none
+  last_employer: Example Corp
+  last_title: Software Developer
+  years_professional: 3
+  years_including_coop: 4
+  education: "BSc Computer Science, Example University, 2022"
+
+skills:
+  has: [Kotlin, Jetpack Compose, Python]
+  lacks: [Swift]
+  unknown_skill: review   # anything else goes to the review card
+
+app_links: []
+
+how_did_you_hear: source of the posting   # the job board or careers page where it was found
+
+salary:
+  optional_field: leave empty
+  required_field: ask
+
+references: ask
+
+voluntary_self_identification:
+  gender: ask
+  disability: decline
+  protected_veteran: decline
+  race_ethnicity: decline
+  hispanic_or_latino: decline
+  canada_visible_minority: decline
+  canada_indigenous: decline
+
+everything_else: review
