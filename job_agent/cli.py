@@ -250,6 +250,16 @@ def cmd_approve(a: argparse.Namespace) -> int:
     return 0 if result.ready else 2
 
 
+def cmd_serve(a: argparse.Namespace) -> int:
+    from .web import serve  # FastAPI and uvicorn are imported only here: the other commands do not need them
+
+    try:
+        return serve.run(a)
+    except (ConfigError, serve.ServeError) as e:
+        print(f"serve: ERROR {e}")
+        return 1
+
+
 def cmd_import_tracker(a: argparse.Namespace) -> int:
     n = tracker.import_csv(_conn(), a.csv)
     print(f"imported {n} rows")
@@ -338,6 +348,13 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--skip", help="numbers of the changes to leave out, for example 2")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.set_defaults(fn=cmd_approve)
+    s = sub.add_parser("serve", help="the dashboard: queue and Review 1 cards in a phone-friendly web page")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--lan", action="store_true", help="serve on the home network address (an access token is required)")
+    s.add_argument("--host", help="serve on this address instead (a non-loopback address needs the access token)")
+    s.add_argument("--require-token", action="store_true", help="ask for the access token on loopback too")
+    s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.set_defaults(fn=cmd_serve)
     s = sub.add_parser("import-tracker", help="import a tracker CSV into the database")
     s.add_argument("csv", type=Path)
     s.set_defaults(fn=cmd_import_tracker)

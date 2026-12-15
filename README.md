@@ -46,3 +46,21 @@ a word or phrase (case-insensitive, whole word), or a regular expression after `
 - `job-agent prepare <job-id>` (or `--url <link>`, which runs intake first): fit, propose and answers (steps whose files exist are kept; `--redo` runs them again), then a preview build of the resume with every proposed change (an `APP:` comment each) through the PowerShell build tool. Writes `review1.md` and `review1.json` (link, fit, changes with sources and flags, gaps, form answers, what needs you, build result, page picture). A build that is NOT READY is reported with the tool's reason and the change that adds a line; nothing is cut. The real `resume.md` is not changed. Stage stays `proposal sent`.
 - `job-agent approve <job-id> [--changes 1,3] [--skip 2]`: applies only the approved changes to `resume.md`, runs the final build, sets the stage `pdf approved`, and writes the final `answers.json` and `answers.txt`. No browser, no form input, no submit.
 - `job-agent seed-answers <answers.txt> --application <id> --approved-on <date>`.
+
+## Dashboard
+
+`job-agent serve` starts a small phone-friendly web app: the queue by stage, the Review 1 card of each
+job (changes with sources and flags, form answers, the page picture), and the actions approve (all, or the
+ticked changes), edit a form answer, and skip. Approving runs the same code as `job-agent approve`.
+It never fills a form and never submits anything.
+
+```powershell
+.venv\Scripts\python -m pip install -e ".[dev]"
+job-agent serve                 # http://127.0.0.1:8765, this PC only, no token
+job-agent serve --lan           # the home network address; a random access token is required
+```
+
+With `--lan` (or `--host`) the access token is made once and kept in the private data folder
+(`dashboard-token.txt`); the console prints the address with the token. Open it once on the phone, then use
+Safari's "Add to Home Screen". Only loopback, private home network and Tailscale addresses are accepted;
+the server has no access log, so no job or token reaches the console.

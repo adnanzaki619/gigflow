@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Job Agent: queue{% endblock %}
+{% block body %}
+<section class="panel hero {{ 'attention' if review_count else '' }}">
+  <div class="big">{{ review_count }}</div>
+  <div>
+    <strong>{{ 'job needs' if review_count == 1 else 'jobs need' }} your review</strong>
+    <div class="muted">{{ total }} job{{ '' if total == 1 else 's' }} in the queue</div>
+  </div>
+</section>
+
+<nav class="chips" aria-label="Queue by stage">
+  <a class="chip {{ '' if stage else 'on' }}" href="/">All <b>{{ total }}</b></a>
+  {% for c in counts %}
+  <a class="chip {{ 'on' if stage == c.stage else '' }}" href="/?stage={{ c.stage|urlencode }}">{{ c.stage }} <b>{{ c.count }}</b></a>
+  {% endfor %}
+</nav>
+
+<ul class="jobs">
+{% for j in jobs %}
+  <li>
+    <a class="job {{ 'review' if j.needs_review else '' }}" href="/job/{{ j.id }}">
+      <span class="who">{{ j.company or j.id }}</span>
+      <span class="what">{{ j.title }}</span>
+      <span class="meta">
+        {% if j.needs_review %}<span class="pill review">review 1</span>{% endif %}
+        {% if j.fit %}<span class="pill fit-{{ j.fit }}">fit {{ j.fit }}</span>{% endif %}
+        {% if j.variant %}<span class="pill">{{ j.variant }}</span>{% endif %}
+        <span class="pill stage">{{ 'skipped' if j.skipped else j.stage }}</span>
+        {% if j.needs_text %}<span class="pill warn">posting text needed</span>{% endif %}
+        {% if not j.has_package and not j.needs_text and j.stage in ('intake', 'analysis', 'proposal sent') %}<span class="pill dim">no package yet</span>{% endif %}
+      </span>
+      {% if j.needs_text %}<span class="muted hint">Paste the post into its posting.md, then run <code>{{ j.retry_command }}</code></span>{% endif %}
+    </a>
+  </li>
+{% else %}
+  <li class="empty muted">No jobs{{ ' at this stage' if stage else '' }}.</li>
+{% endfor %}
+</ul>
+{% endblock %}

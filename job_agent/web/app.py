@@ -1,0 +1,308 @@
+"""The FastAPI app of `job-agent serve`.
+
+Every page is plain HTML (no external script, font or CDN). Actions are POST forms that redirect back to the
+card, so a page reload never repeats an action. Approving calls `review.run_approve` (or the function given
+to `create_app`), the same code as `job-agent approve`. Nothing here opens a browser, fills a form or submits.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .. import db, review
+from ..build import Runner
+from ..fit import FitError
+from . import auth, data, icons
+
+log = logging.getLogger("job_agent.web")
+HERE = Path(__file__).resolve().parent
+NO_STORE = {"Cache-Control": "no-store"}
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+                              "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
+
+Approver = Callable[..., Any]
+
+
+@dataclass
+class Dashboard:
+    """What the app works on."""
+    root: Path                       # the job-search workspace (PowerShell tools, applications\jobs\)
+    db_path: Path
+    token: str | None = None         # None: no token needed (loopback only)
+    jobs_dir: Path | None = None
+    approver: Approver = review.run_approve
+    runner: Runner | None = None     # for the approve code: the PowerShell caller (tests give a fake)
+    flashes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __post_init__(self) -> None:
+        self.root = Path(self.root)
+        self.jobs_dir = Path(self.jobs_dir) if self.jobs_dir else self.root / "applications" / "jobs"
+
+    def conn(self):
+        return db.connect(self.db_path)
+
+
+def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> FastAPI:
+    app = FastAPI(title="job-agent", docs_url=None, redoc_url=None, openapi_url=None)
+    templates = Jinja2Templates(directory=str(HERE / "templates"))
+    app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
+
+    # --- guards: token, same-origin posts, headers, errors without data in the log ---------------
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        path = request.url.path
+        if request.method == "POST":
+            origin, site = request.headers.get("origin"), request.headers.get("sec-fetch-site", "")
+            if site == "cross-site" or (origin and urlsplit(origin).netloc != request.headers.get("host", "")):
+                return _plain(403, "Not allowed from another site.")
+        if dash.token and not path.startswith(("/static/", "/icon/", "/login")) and path != "/apple-touch-icon.png":
+            given = request.query_params.get("token")
+            if given is not None:
+                if not auth.token_matches(given, dash.token):
+                    return _plain(401, "Access token not accepted.")
+                if path == "/manifest.webmanifest":
+                    return await _with_headers(call_next, request)
+                response = RedirectResponse(path, status_code=303)  # the token leaves the address bar
+                _set_cookie(response, request)
+                return response
+            if not auth.token_matches(request.cookies.get(auth.COOKIE), dash.token):
+                if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+                    return RedirectResponse("/login", status_code=303)
+                return _plain(401, "Access token needed.")
+        return await _with_headers(call_next, request)
+
+    async def _with_headers(call_next, request: Request):
+        try:
+            response = await call_next(request)
+        except Exception as e:  # noqa: BLE001 - logged by class only: a traceback could name a job
+            log.error("request failed: %s", type(e).__name__)
+            response = _plain(500, "Something went wrong. The details stay out of the log on purpose.")
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
+
+    if allowed_hosts:  # added last: the outermost layer, so a foreign Host header is refused before anything else
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+    def _plain(status: int, text: str) -> Response:
+        return Response(text, status_code=status, media_type="text/plain", headers={**SECURITY_HEADERS, **NO_STORE})
+
+    def _set_cookie(response: Response, request: Request) -> None:
+        response.set_cookie(auth.COOKIE, dash.token or "", max_age=365 * 24 * 3600, httponly=True, samesite="lax",
+                            secure=request.url.scheme == "https", path="/")
+
+    def page(request: Request, name: str, context: dict[str, Any], status: int = 200) -> Response:
+        ctx = {"token_in_manifest": dash.token if dash.token else "", **context}
+        response = templates.TemplateResponse(request, name, ctx, status_code=status)
+        response.headers.update(NO_STORE)
+        return response
+
+    def flash(app_id: str, kind: str, text: str, lines: list[str] | None = None) -> None:
+        dash.flashes[app_id] = {"kind": kind, "text": text, "lines": lines or []}
+
+    def redirect(app_id: str) -> RedirectResponse:
+        return RedirectResponse(f"/job/{app_id}", status_code=303)
+
+    def need_job(app_id: str) -> None:
+        if not data.valid_id(app_id) or not (dash.jobs_dir / app_id).is_dir():
+            raise HTTPException(404, "No such job.")
+
+    # --- app files ------------------------------------------------------------------------------
+
+    @app.get("/manifest.webmanifest")
+    def manifest(request: Request):
+        start = "/" + (f"?token={dash.token}" if dash.token else "")  # the home-screen app has its own cookies
+        body = {
+            "name": "Job Agent", "short_name": "Job Agent", "start_url": start, "scope": "/", "display": "standalone",
+            "background_color": "#f4f5f7", "theme_color": "#1d4ed8",
+            "icons": [{"src": f"/icon/{s}.png", "sizes": f"{s}x{s}", "type": "image/png"} for s in (192, 512)],
+        }
+        return JSONResponse(body, media_type="application/manifest+json", headers=NO_STORE)
+
+    @app.get("/icon/{size}.png")
+    def icon(size: int):
+        if size not in icons.SIZES:
+            raise HTTPException(404)
+        return Response(icons.render(size), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/apple-touch-icon.png")
+    def apple_icon():
+        return icon(180)
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_form(request: Request):
+        if not dash.token:
+            return RedirectResponse("/", status_code=303)
+        return page(request, "login.html", {"error": False})
+
+    @app.post("/login")
+    def login(request: Request, token: str = Form("")):
+        if not auth.token_matches(token.strip(), dash.token):
+            return page(request, "login.html", {"error": True}, status=401)
+        response = RedirectResponse("/", status_code=303)
+        _set_cookie(response, request)
+        return response
+
+    # --- pages -------------------------------------------------------------------------------------
+
+    @app.get("/", response_class=HTMLResponse)
+    def home(request: Request, stage: str = ""):
+        conn = dash.conn()
+        try:
+            jobs = data.list_jobs(conn, dash.jobs_dir)
+        finally:
+            conn.close()
+        counts = data.queue_counts(jobs)
+        shown = [j for j in jobs if j["stage"] == stage] if stage else jobs
+        return page(request, "home.html", {
+            "jobs": shown, "counts": counts, "stage": stage, "total": len(jobs),
+            "review_count": sum(1 for j in jobs if j["needs_review"]),
+        })
+
+    @app.get("/job/{app_id}", response_class=HTMLResponse)
+    def card(request: Request, app_id: str):
+        need_job(app_id)
+        conn = dash.conn()
+        try:
+            try:
+                card_data = data.load_card(conn, dash.jobs_dir, app_id)
+            except data.DataError as e:
+                raise HTTPException(404, str(e)) from None
+        finally:
+            conn.close()
+        return page(request, "card.html", {"c": card_data, "app_id": app_id, "flash": dash.flashes.pop(app_id, None)})
+
+    @app.get("/job/{app_id}/f/{kind}")
+    def job_file(app_id: str, kind: str):
+        need_job(app_id)
+        found = data.job_file(dash.jobs_dir, app_id, kind)
+        if not found:
+            raise HTTPException(404, "No such file.")
+        path, media = found
+        return FileResponse(path, media_type=media, headers={"Cache-Control": "private, no-cache"})
+
+    # --- actions -------------------------------------------------------------------------------------
+
+    def busy(app_id: str) -> RedirectResponse:
+        flash(app_id, "error", "Another action is still running. Wait a moment and look again.")
+        return redirect(app_id)
+
+    @app.post("/job/{app_id}/approve")
+    def approve(app_id: str, action: str = Form("all"), change: list[int] = Form(default=[])):
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                changes: list[int] | None
+                skip: list[int] | None = None
+                package = _load_json(dash.jobs_dir / app_id / "proposal.json")
+                offered = list(range(1, len(package.get("changes", [])) + 1))
+                if action == "all":
+                    changes = None
+                elif action == "selected":
+                    if not change:
+                        flash(app_id, "error", "No change is ticked. Tick the changes you approve, or use "
+                                               "'Approve all', or 'Approve, no changes'.")
+                        return redirect(app_id)
+                    changes = sorted(set(change))
+                elif action == "none":
+                    changes, skip = None, offered
+                else:
+                    flash(app_id, "error", "Unknown action.")
+                    return redirect(app_id)
+                try:
+                    result = dash.approver(conn, dash.root, app_id, changes=changes, skip=skip,
+                                           jobs_dir=dash.jobs_dir, runner=dash.runner)
+                except (review.ReviewError, FitError) as e:
+                    flash(app_id, "error", f"Not approved: {e}")
+                    return redirect(app_id)
+                except Exception as e:  # noqa: BLE001 - by class only, see the guard
+                    log.error("approve failed: %s", type(e).__name__)
+                    flash(app_id, "error", f"Not approved: the build stopped with {type(e).__name__}.")
+                    return redirect(app_id)
+                b = result.build
+                if not result.ready:
+                    flash(app_id, "error", "The final PDF is NOT READY, so nothing was approved. The resume text is "
+                          "back as before.", [*getattr(b, "problems", []), getattr(b, "explanation", "")])
+                else:
+                    flash(app_id, "ok", "Approved. The final PDF is built.", [
+                        f"Changes applied: {', '.join(map(str, result.approved)) or 'none'}; "
+                        f"skipped: {', '.join(map(str, result.skipped)) or 'none'}.",
+                        f"{b.pages}; {b.free_pt} pt free; {b.checks_pass} checks pass, {b.checks_fail} fail.",
+                        *result.messages])
+                return redirect(app_id)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    @app.post("/job/{app_id}/skip")
+    def skip(app_id: str):
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                try:
+                    notes = data.skip_job(conn, dash.root, dash.jobs_dir, app_id)
+                except data.DataError as e:
+                    flash(app_id, "error", str(e))
+                    return redirect(app_id)
+                flash(app_id, "ok", "Skipped. The job is closed and leaves the queue.", notes)
+                return redirect(app_id)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    @app.post("/job/{app_id}/answer/{n}")
+    def answer(app_id: str, n: int, text: str = Form("")):
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                try:
+                    data.edit_answer(conn, dash.jobs_dir, app_id, n, text)
+                except data.DataError as e:
+                    flash(app_id, "error", str(e))
+                    return redirect(app_id)
+                flash(app_id, "ok", f"Answer {n} saved. It is your text now; the flags of the draft stay for you to see.")
+                return RedirectResponse(f"/job/{app_id}#answer-{n}", status_code=303)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    return app
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
