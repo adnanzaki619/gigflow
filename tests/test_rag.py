@@ -346,7 +346,9 @@ def test_answers_flag_a_cited_id_that_was_not_retrieved():
     assert not any("retrieved" in x for x in formanswers.check_row(row, sources).flags)
 
 
-def test_answers_retrieval_adds_matching_bank_answers_and_lists_unseen_ids(kit, tmp_path):
+def test_answers_retrieval_adds_matching_bank_answers_and_lists_unseen_ids(kit, tmp_path, monkeypatch):
+    monkeypatch.setattr(formanswers, "ANSWER_K_EACH", 2)
+    monkeypatch.setattr(formanswers, "ANSWER_K_BASE", 0)
     conn = db.connect(":memory:")
     conn.execute("INSERT INTO answers (question, answer, approved_on) VALUES (?, ?, ?)",
                  ("Describe your proudest Android feature", "State restore of the navigation bar.", "2026-01-01"))
@@ -362,5 +364,6 @@ def test_answers_retrieval_adds_matching_bank_answers_and_lists_unseen_ids(kit, 
     none, _ = formanswers._retrieve(r, "Build mobile apps.", ["Describe your proudest Android feature"], use_bank=False)
     assert not [c for c in none.chunks if c.source == "answer-bank"]
     assert formanswers._related_block(none) == ""
-    assert "r2" in unseen or "a1-01" in unseen or unseen  # ids of the kit that were not shown are listed
+    assert unseen  # ids of the kit that were not shown are listed
+    assert any(c.kind == "example" for c in got.chunks)  # part B is always shown to the answers
     assert not unseen & {norm.lower() for norm in map(propose.norm_id, got.ids)}

@@ -34,7 +34,7 @@ from .propose import BASE, Source, _numbers, kit_sources, norm_id, strip_resume
 
 MODEL = "sonnet"
 SAME_QUESTION = 0.7  # word overlap (Jaccard) from which a bank answer is reused as is
-ANSWER_K_EACH, ANSWER_K_BASE, ANSWER_K_MAX, BANK_K = 6, 14, 50, 4  # sizes of the retrieval for the answers
+ANSWER_K_EACH, ANSWER_K_BASE, ANSWER_K_MAX, BANK_K = 15, 30, 60, 4  # sizes of the retrieval for the answers
 CLOSE_QUESTION = 0.4  # from which it is given to the model as the base of the draft
 STOP = {
     "the", "and", "for", "you", "your", "are", "with", "have", "has", "this", "that", "any", "our", "from",
@@ -715,6 +715,9 @@ def _retrieve(
     total = min(ANSWER_K_MAX, ANSWER_K_BASE + ANSWER_K_EACH * len(labels))
     got = retriever.retrieve(queries, k_each=ANSWER_K_EACH, k_total=total, kinds=set(rag.KIT_KINDS))
     chunks = list(got.chunks)
+    # Open questions ("your proudest feature") share no words with the fact that answers them: the short list of
+    # product work that he can name as an example (part B of the fact bank) is always shown.
+    chunks += [c for c in retriever.index().chunks if c.kind == "example" and c.key not in {x.key for x in chunks}]
     if use_bank:
         chunks += retriever.retrieve([(label, 3) for label in labels], k_each=3, k_total=BANK_K,
                                      kinds={"bank"}).chunks
