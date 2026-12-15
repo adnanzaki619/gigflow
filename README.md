@@ -51,6 +51,16 @@ a word or phrase (case-insensitive, whole word), or a regular expression after `
 
 `fit`, `propose` and `answers` do not paste the whole fact bank and point library into the prompt. The kit and the answer bank are cut into entries that keep their source ids (`A1-05`, `R13`, `PL1`, `C:Kotlin`, `BANK12`), indexed, and the entries that match the post (and, for `answers`, each question) are retrieved: BM25 plus a character 3-gram ranker, fused with reciprocal rank fusion, all in Python with no network and no embedding model. The index is `rag-index.json` in the private data folder; it stores a hash of each kit file and of the answer bank and is rebuilt when one changes. The writing rules stay whole (rules, not facts). The Python checks still run against the whole kit, and a source id that was not among the retrieved entries is rejected (`propose`) or flagged (`answers`). `--no-rag` gives the model the whole files again; `job-agent rag [words]` shows the index and what it retrieves.
 
+## Evals
+
+`job-agent eval [--dataset public|private|<folder>] [--suite grounding,retrieval,verdict|all]` measures the agent against labelled jobs and prints a results table (markdown; JSON and a dated copy go to `evals/history` in the private data folder, or to `--out`). Every run records the date and the commit hash (`+dirty` if the tree had changes).
+
+- **grounding** (no model call): for each saved package (`review1.json`, `answers.json`), every change and every drafted answer must cite source ids that exist in the kit (`A1-05`, `R13`, `PL1`, `C:Kotlin`, `WR8`, `BANK12`, ...), and every number of the new text must appear in a cited source (for a change, in the text it replaces too). Reports the pass rate and the failing items.
+- **retrieval** (no model call): recall of the kit entries a human used, per job: whole kit (the baseline: every entry, 100% recall, 100% of the prompt), BM25, 3-gram, hybrid at k 10, 20 and 40, and the entries that the prompt really holds (hits plus the always-on entries), each with the share of the kit it puts into the prompt. A label that matches no entry is reported, not silently dropped.
+- **verdict** (model calls, opt-in): eligibility, fit and variant of the fit check against the human labels. `--live` uses the Claude Code CLI (one call per job and mode; `--modes rag,whole` compares retrieved entries with the whole kit and doubles the calls); `--stub` uses the canned replies of the public set, so the scoring runs in CI.
+
+Two datasets. The public sample (`examples/eval-sample`: a made-up kit, five made-up postings with labels, three saved packages, one of them with three faults planted on purpose that the grounding suite must catch) runs in the tests and in CI (`.github/workflows/ci.yml`) against the thresholds in its `eval.json`; the command exits 1 when one is missed. A private set lives in `<data folder>/evals/private/eval.json` and points at real jobs where a human decision exists; nothing of it is copied into this repository. See `examples/eval-sample/eval.json` for the format.
+
 ## Dashboard
 
 `job-agent serve` starts a small phone-friendly web app: the queue by stage, the Review 1 card of each

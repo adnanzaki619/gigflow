@@ -1,0 +1,39 @@
+{
+  "job": "android-feature-dev",
+  "made_on": "2026-01-15 10:00",
+  "approved": false,
+  "variant": "android",
+  "changes": [
+    {
+      "n": 1, "kind": "replace", "where": "point 4",
+      "now": "Consolidated scattered architecture conventions into one guide that four squads adopted.",
+      "new": "Conducted 400+ code reviews and consolidated scattered architecture conventions into one guide that four squads adopted.",
+      "position": 0, "keyword": "Code review", "sources": ["R1", "PL1"],
+      "why": "The post asks for pull request reviews and coding standards.", "flags": [], "rejected": []
+    },
+    {
+      "n": 2, "kind": "replace", "where": "Skills line 3",
+      "now": "Architecture: MVVM, Clean Architecture, unidirectional data flow",
+      "new": "Architecture: MVVM, Clean Architecture, unidirectional data flow, multi-module",
+      "position": 0, "keyword": "MVVM", "sources": ["PL4", "C:Jetpack Compose"],
+      "why": "Part 4 lists multi-module.", "flags": [], "rejected": []
+    }
+  ],
+  "answers": [
+    {
+      "n": 1, "field": "Describe an Android feature you are proud of (2 to 3 sentences)", "kind": "long", "required": true,
+      "answer": "I added screen-reader labels and focus order to the sign-in and settings screens, 6 screens in total. It made the first steps of the app usable for people who rely on a screen reader.",
+      "source": "draft", "source_ids": ["A2-03", "FB-B"], "flags": [], "needs_person": "", "note": ""
+    },
+    {
+      "n": 2, "field": "Describe your proudest Android feature", "kind": "long", "required": false,
+      "answer": "Approved answer of an earlier form.",
+      "source": "bank", "source_ids": ["BANK1"], "flags": [], "needs_person": "", "note": ""
+    },
+    {
+      "n": 3, "field": "Email", "kind": "text", "required": true,
+      "answer": "alex@example.com", "source": "standing", "source_ids": ["profile:contact.email"],
+      "flags": [], "needs_person": "", "note": ""
+    }
+  ]
+}

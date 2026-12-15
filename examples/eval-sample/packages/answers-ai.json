@@ -1,0 +1,20 @@
+{
+  "made_on": "2026-01-16 11:00",
+  "job": "ai-developer-tools",
+  "board": "sample",
+  "approved": false,
+  "fields": [
+    {
+      "n": 1, "field": "Tell us about a retrieval or evaluation project (2 to 3 sentences)", "type": "textarea", "kind": "long",
+      "required": true, "options": [],
+      "answer": "I built a small Python command line tool that retrieves facts from my own notes file for language model prompts. I compared prompt variants by hand on 20 saved examples. I have not built an evaluation harness.",
+      "source": "draft", "source_ids": ["A4-02", "A4-03", "WR9:2026-01-10 09:15"], "needs_person": "", "flags": [], "note": "", "base": ""
+    },
+    {
+      "n": 2, "field": "Are you legally authorized to work in Canada?", "type": "select", "kind": "boolean", "required": true,
+      "options": ["Yes", "No"], "answer": "Yes", "source": "standing", "source_ids": ["profile:work_authorization.canada.authorized"],
+      "needs_person": "", "flags": [], "note": "", "base": ""
+    }
+  ],
+  "needs_person": []
+}

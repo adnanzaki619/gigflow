@@ -1,0 +1,30 @@
+{
+  "job": "ai-developer-tools",
+  "made_on": "2026-01-16 11:30",
+  "approved": false,
+  "variant": "ai",
+  "note": "Three faults put here on purpose: an id that is not in the kit, a number that no cited source has, and a draft without a source id.",
+  "changes": [
+    {
+      "n": 1, "kind": "replace", "where": "point 4",
+      "now": "Wrote glob-scoped rules that a coding agent loads only for the layer of the code it changes.",
+      "new": "Built a production retrieval platform and evaluation harness for coding agents.",
+      "position": 0, "keyword": "RAG", "sources": ["A9-99"],
+      "why": "Planted fault: the id does not exist.", "flags": [], "rejected": []
+    },
+    {
+      "n": 2, "kind": "replace", "where": "point 3",
+      "now": "Wrote 300 unit tests for view models and mappers, with fakes instead of mocks.",
+      "new": "Wrote 5,000 unit tests for view models and mappers, with fakes instead of mocks.",
+      "position": 0, "keyword": "testing", "sources": ["A3-01"],
+      "why": "Planted fault: 5,000 is in no cited source.", "flags": [], "rejected": []
+    }
+  ],
+  "answers": [
+    {
+      "n": 1, "field": "Describe your experience with evaluation harnesses", "kind": "long", "required": true,
+      "answer": "I run evaluation harnesses every week.",
+      "source": "draft", "source_ids": [], "flags": [], "needs_person": "", "note": ""
+    }
+  ]
+}

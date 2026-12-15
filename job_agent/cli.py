@@ -93,6 +93,56 @@ def cmd_rag(a: argparse.Namespace) -> int:
     return 0
 
 
+def _eval_dataset(name: str):
+    """`public` (the sample set of this repository), `private` (the set in the private data folder) or a path."""
+    from .config import REPO_ROOT
+
+    if name == "public":
+        return REPO_ROOT / "examples" / "eval-sample"
+    if name == "private":
+        s = load_settings()
+        if s.data_dir is None:
+            raise ConfigError("The private eval set lives in the private data folder, which is not configured.")
+        return s.data_dir / "evals" / "private"
+    return Path(name)
+
+
+def cmd_eval(a: argparse.Namespace) -> int:
+    from .evals import runner, verdict
+    from .evals.dataset import DatasetError, load
+
+    suites = runner.SUITES if a.suite == "all" else tuple(x.strip() for x in a.suite.split(",") if x.strip())
+    try:
+        ds = load(_eval_dataset(a.dataset))
+        brain = None
+        if "verdict" in suites:
+            if a.live and a.stub:
+                raise DatasetError("Give --live or --stub, not both.")
+            if a.live:
+                brain = ClaudeCodeBrain()
+                if not brain.available():
+                    raise DatasetError("The Claude Code CLI is not on PATH: --live cannot run.")
+            elif a.stub:
+                brain = verdict.StubFitBrain(ds.jobs)
+            else:
+                raise DatasetError("The verdict suite calls a model: add --live (the Claude Code CLI) or --stub "
+                                   "(the canned replies of a public set).")
+        modes = tuple(x.strip() for x in a.modes.split(",") if x.strip())
+        run = runner.run_eval(ds, suites, brain=brain, modes=modes)
+        folder = a.out
+        if folder is None and not a.no_save:
+            s = load_settings()
+            folder = s.data_dir / "evals" / "history" if s.data_dir else None
+    except (ConfigError, DatasetError) as e:
+        print(f"eval: ERROR {e}")
+        return 2
+    print(run.markdown)
+    if folder is not None and not a.no_save:
+        json_path, md_path = runner.save(run, Path(folder))
+        print(f"saved: {json_path}")
+    return 1 if run.failures else 0
+
+
 def cmd_fit(a: argparse.Namespace) -> int:
     try:
         s = load_settings()
@@ -388,6 +438,15 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--method", choices=("hybrid", "bm25", "trigram"), default="hybrid")
     s.add_argument("--rebuild", action="store_true", help="build the index again")
     s.set_defaults(fn=cmd_rag)
+    s = sub.add_parser("eval", help="run the evals: grounding, retrieval and (opt-in) verdict, over a labelled dataset")
+    s.add_argument("--dataset", default="public", help="public (the sample set, default), private, or a folder with an eval.json")
+    s.add_argument("--suite", default="grounding,retrieval", help="grounding, retrieval, verdict (comma list) or all")
+    s.add_argument("--live", action="store_true", help="the verdict suite calls the Claude Code CLI (real model calls)")
+    s.add_argument("--stub", action="store_true", help="the verdict suite uses the canned replies of the dataset (no model)")
+    s.add_argument("--modes", default="rag", help="verdict prompts: rag, whole or rag,whole (whole doubles the calls)")
+    s.add_argument("--out", type=Path, help="folder for the result files (default: evals/history in the private data folder)")
+    s.add_argument("--no-save", action="store_true", help="print only: no result files")
+    s.set_defaults(fn=cmd_eval)
     s = sub.add_parser("approve", help="apply the approved changes, build the final PDF, write the answers")
     s.add_argument("job_id")
     s.add_argument("--changes", help="numbers of the changes to apply, for example 1,3 (default: all)")

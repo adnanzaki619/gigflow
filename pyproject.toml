@@ -23,7 +23,7 @@ dev = ["pytest>=8", "httpx>=0.27,<1"]
 job-agent = "job_agent.cli:main"
 
 [tool.setuptools]
-packages = ["job_agent", "job_agent.web"]
+packages = ["job_agent", "job_agent.web", "job_agent.evals"]
 
 [tool.setuptools.package-data]
 "job_agent.web" = ["templates/*.html", "static/*"]

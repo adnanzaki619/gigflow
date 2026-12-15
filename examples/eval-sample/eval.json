@@ -1,0 +1,245 @@
+{
+  "name": "sample",
+  "description": "A made-up kit, five made-up postings and their labels. Runs in CI with a stub brain.",
+  "root": "workspace",
+  "bank": [
+    {
+      "id": 1,
+      "question": "Describe your proudest Android feature",
+      "answer": "Screen-reader support in the sign-in and settings screens, 6 screens, so that the first steps of the app work for people who rely on a screen reader."
+    }
+  ],
+  "thresholds": {
+    "grounding.pass_rate": 1.0,
+    "grounding.planted_caught": 1.0,
+    "retrieval.labels": 15,
+    "retrieval.unresolved": 0,
+    "retrieval.recall_shown": 0.8,
+    "retrieval.recall_hybrid_k20": 0.9,
+    "verdict.eligible_accuracy": 1.0,
+    "verdict.variant_accuracy": 0.7,
+    "verdict.fit_accuracy": 0.5
+  },
+  "jobs": [
+    {
+      "id": "android-feature-dev",
+      "posting": "postings/android-feature-dev.md",
+      "targets": [
+        "Code review and coding standards",
+        "Accessibility, screen-reader support",
+        "Crash reports and stability",
+        "MVVM and unidirectional data flow"
+      ],
+      "fit": "high",
+      "variant": "android",
+      "eligible": true,
+      "relevant": [
+        {
+          "id": "R1"
+        },
+        {
+          "id": "R2"
+        },
+        {
+          "id": "PL1",
+          "contains": "crash-free"
+        },
+        {
+          "id": "PL4",
+          "contains": "Architecture:"
+        },
+        {
+          "id": "A1-02"
+        }
+      ],
+      "stub_reply": {
+        "eligible": "yes",
+        "eligibility_reason": "Hybrid in Canada.",
+        "variant": "android",
+        "variant_reason": "The work is an Android app in Kotlin and Compose.",
+        "fit": "high",
+        "fit_reason": "He meets each required item.",
+        "keywords": [
+          {
+            "item": "Kotlin | Jetpack Compose",
+            "class": "A",
+            "where": "Skills"
+          }
+        ],
+        "gaps": [
+          "GraphQL."
+        ]
+      }
+    },
+    {
+      "id": "ai-developer-tools",
+      "posting": "postings/ai-developer-tools.md",
+      "targets": [
+        "Rules, skills and context for coding agents",
+        "Retrieval pipelines (RAG)",
+        "Evaluation harnesses",
+        "Python services"
+      ],
+      "fit": "medium",
+      "variant": "ai",
+      "eligible": true,
+      "relevant": [
+        {
+          "id": "R3"
+        },
+        {
+          "id": "R4"
+        },
+        {
+          "id": "C:Retrieval"
+        },
+        {
+          "id": "A4-03"
+        },
+        {
+          "id": "PL4",
+          "contains": "AI:"
+        }
+      ],
+      "stub_reply": {
+        "eligible": "yes",
+        "eligibility_reason": "Remote in Canada.",
+        "variant": "ai",
+        "variant_reason": "The work is tools for coding agents and models.",
+        "fit": "medium",
+        "fit_reason": "The main work (retrieval at scale, evals) is a gap.",
+        "keywords": [
+          {
+            "item": "coding agents",
+            "class": "A",
+            "where": "Skills"
+          }
+        ],
+        "gaps": [
+          "Evaluation harnesses.",
+          "Retrieval at scale."
+        ]
+      }
+    },
+    {
+      "id": "backend-services",
+      "posting": "postings/backend-services.md",
+      "targets": [
+        "Java and Spring Boot services",
+        "PostgreSQL",
+        "AWS, Terraform, Kubernetes",
+        "Code review"
+      ],
+      "fit": "low",
+      "variant": "software",
+      "eligible": true,
+      "relevant": [
+        {
+          "id": "A3-02"
+        },
+        {
+          "id": "R1"
+        }
+      ],
+      "stub_reply": {
+        "eligible": "yes",
+        "eligibility_reason": "Hybrid in Canada.",
+        "variant": "software",
+        "variant_reason": "Backend work matches the software variant best.",
+        "fit": "medium",
+        "fit_reason": "Several required items are gaps.",
+        "keywords": [
+          {
+            "item": "code review",
+            "class": "A",
+            "where": "Skills"
+          }
+        ],
+        "gaps": [
+          "Java services.",
+          "AWS."
+        ]
+      }
+    },
+    {
+      "id": "secure-mobile-cleared",
+      "posting": "postings/secure-mobile-cleared.md",
+      "targets": [
+        "Android with Kotlin"
+      ],
+      "fit": "low",
+      "variant": "android",
+      "eligible": false,
+      "stub_reply": {
+        "eligible": "no",
+        "eligibility_reason": "The post needs citizenship and a security clearance.",
+        "variant": "android",
+        "variant_reason": "The work is Android.",
+        "fit": "low",
+        "fit_reason": "Not eligible.",
+        "keywords": [
+          {
+            "item": "Kotlin",
+            "class": "A",
+            "where": "Skills"
+          }
+        ],
+        "gaps": [
+          "Clearance.",
+          "C++."
+        ]
+      }
+    },
+    {
+      "id": "web-product-engineer",
+      "posting": "postings/web-product-engineer.md",
+      "targets": [
+        "TypeScript and React",
+        "Code review",
+        "Testing",
+        "Accessibility"
+      ],
+      "fit": "medium",
+      "variant": "software",
+      "eligible": true,
+      "relevant": [
+        {
+          "id": "A3-02"
+        },
+        {
+          "id": "R1"
+        },
+        {
+          "id": "R2"
+        }
+      ],
+      "stub_reply": {
+        "eligible": "yes",
+        "eligibility_reason": "Remote in Canada.",
+        "variant": "android",
+        "variant_reason": "The work is web, so the software variant fits.",
+        "fit": "medium",
+        "fit_reason": "TypeScript and React are gaps.",
+        "keywords": [
+          {
+            "item": "code review",
+            "class": "A",
+            "where": "Skills"
+          }
+        ],
+        "gaps": [
+          "TypeScript.",
+          "React."
+        ]
+      }
+    }
+  ],
+  "packages": [
+    "packages/review1-android.json",
+    "packages/answers-ai.json",
+    {
+      "file": "packages/planted-faults.json",
+      "planted": 3
+    }
+  ]
+}
