@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Windows: the resume build calls Windows PowerShell tools, and job ids such as `<job>\preview` are Windows paths.
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
