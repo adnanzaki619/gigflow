@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, answers, db, fit, guard, intake, tracker
+from . import __version__, answers, db, fit, guard, intake, propose, tracker
 from .brain import BrainError, ClaudeCodeBrain, find_claude_cli
 from .config import REPO_ROOT, ROOT_ENV_VAR, ConfigError, load_settings
 from .profile import load_profile
@@ -81,6 +81,34 @@ def cmd_fit(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_propose(a: argparse.Namespace) -> int:
+    try:
+        s = load_settings()
+        if s.job_search_root is None:
+            raise ConfigError(f"No job search folder configured. Set {ROOT_ENV_VAR} or job_search_root.")
+        result = propose.run_propose(db.connect(s.db_path), s.job_search_root, a.job_id, ClaudeCodeBrain(),
+                                     jobs_dir=a.jobs_dir)
+    except (ConfigError, fit.FitError, BrainError) as e:
+        print(f"propose: ERROR {e}")
+        return 1
+    p = result.proposal
+    print(f"{a.job_id}: variant {result.variant}, {len(p.accepted)} changes, {len(p.rejected)} rejected by the checks")
+    for number, c in enumerate(p.accepted, 1):
+        print(f"{number}. {c.where}: {c.keyword} [{', '.join(c.sources)}]")
+        for flag in c.flags:
+            print(f"   CHECK: {flag}")
+    for c in p.rejected:
+        print(f"rejected: {c.where or c.kind}: {'; '.join(c.rejected)}")
+    for gap in p.gaps:
+        print(f"gap: {gap}")
+    if p.question:
+        print(f"question: {p.question}")
+    print(f"proposal: {result.notes}")
+    for line in result.messages:
+        print(f"note: {line}")
+    return 0
+
+
 def cmd_import_tracker(a: argparse.Namespace) -> int:
     n = tracker.import_csv(_conn(), a.csv)
     print(f"imported {n} rows")
@@ -127,6 +155,10 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("job_id")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.set_defaults(fn=cmd_fit)
+    s = sub.add_parser("propose", help="propose resume changes for a job (one model call)")
+    s.add_argument("job_id")
+    s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.set_defaults(fn=cmd_propose)
     s = sub.add_parser("import-tracker", help="import a tracker CSV into the database")
     s.add_argument("csv", type=Path)
     s.set_defaults(fn=cmd_import_tracker)

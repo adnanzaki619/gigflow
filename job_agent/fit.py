@@ -317,19 +317,26 @@ def _update_tracker(path: Path, app_id: str, report: Report) -> list[str]:
     return []
 
 
-def _store(conn: sqlite3.Connection, app_id: str, posting: str, report: Report) -> None:
+def ensure_application(conn: sqlite3.Connection, app_id: str, posting: str) -> None:
+    """Add the posting and application rows (stage `analysis`) if the database has none. No commit."""
+    if conn.execute("SELECT 1 FROM applications WHERE id = ?", (app_id,)).fetchone():
+        return
+
     def header(name: str) -> str:
         m = re.search(rf"(?m)^- {name}:[ \t]*(.*?)[ \t\r]*$", posting)
         return m.group(1) if m else ""
 
+    conn.execute(
+        "INSERT OR IGNORE INTO postings (id, company, title, url, location, found_on) VALUES (?, ?, ?, ?, ?, ?)",
+        (app_id, header("Company"), header("Title"), header("URL"),
+         header("Location and remote rule"), header("Found on")),
+    )
+    conn.execute("INSERT INTO applications (id, posting_id, stage) VALUES (?, ?, 'analysis')", (app_id, app_id))
+
+
+def _store(conn: sqlite3.Connection, app_id: str, posting: str, report: Report) -> None:
     with conn:
-        if not conn.execute("SELECT 1 FROM applications WHERE id = ?", (app_id,)).fetchone():
-            conn.execute(
-                "INSERT OR IGNORE INTO postings (id, company, title, url, location, found_on) VALUES (?, ?, ?, ?, ?, ?)",
-                (app_id, header("Company"), header("Title"), header("URL"),
-                 header("Location and remote rule"), header("Found on")),
-            )
-            conn.execute("INSERT INTO applications (id, posting_id, stage) VALUES (?, ?, 'analysis')", (app_id, app_id))
+        ensure_application(conn, app_id, posting)
         conn.execute(
             """UPDATE applications SET variant = ?, fit = ?, stage = 'analysis',
                  updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now') WHERE id = ?""",
