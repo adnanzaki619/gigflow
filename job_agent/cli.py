@@ -55,6 +55,10 @@ def cmd_intake(a: argparse.Namespace) -> int:
     print(f"posting text: {'saved in posting.md' if result.has_text else 'TODO, see archive folder'}")
     for line in result.messages:
         print(f"note: {line}")
+    if not result.has_text:
+        print(f"{intake.NEXT_TEXT}: paste it into {result.folder / 'posting.md'}, then run: "
+              f"job-agent retry {result.application_id}")
+        return 2
     return 0
 
 
@@ -144,6 +148,16 @@ def _search_root():
 
 
 def cmd_prepare(a: argparse.Namespace) -> int:
+    return _prepare(a)
+
+
+def cmd_retry(a: argparse.Namespace) -> int:
+    """Prepare again a job whose posting.md was filled in by hand."""
+    a.url = None
+    return _prepare(a, by_hand=True)
+
+
+def _prepare(a: argparse.Namespace, by_hand: bool = False) -> int:
     try:
         s = _search_root()
         conn = db.connect(s.db_path)
@@ -157,8 +171,28 @@ def cmd_prepare(a: argparse.Namespace) -> int:
             print(f"{job_id}: intake done, posting text {'saved' if made.has_text else 'TODO, see archive folder'}")
             for line in made.messages:
                 print(f"note: {line}")
+            if not made.has_text:
+                print(f"prepare stopped: {intake.NEXT_TEXT}: paste it into {made.folder / 'posting.md'}, "
+                      f"then run: job-agent retry {job_id}")
+                return 2
         if not job_id:
             raise ConfigError("Give a job id or --url.")
+        folder = review._folder(s.job_search_root, job_id, a.jobs_dir)
+        posting_md = folder / "posting.md"
+        if not posting_md.is_file() or intake.post_text_missing(
+                posting_md, intake.MIN_PASTED_TEXT if by_hand else 1):
+            print(f"prepare stopped: {intake.NEXT_TEXT}: paste it into {posting_md}, then run: "
+                  f"job-agent retry {job_id}")
+            return 2
+        if a.variant and not a.url:
+            intake.set_variant_choice(folder, a.variant)
+        if by_hand:
+            with conn:
+                if not conn.execute("SELECT 1 FROM applications WHERE id = ?", (job_id,)).fetchone():
+                    # A job folder that the database does not know: the fit check is still to come.
+                    fit.ensure_application(conn, job_id, fit._read(posting_md))
+                    conn.execute("UPDATE applications SET stage = 'intake' WHERE id = ?", (job_id,))
+                db.add_event(conn, job_id, "intake", "text added by hand")
         result = review.run_prepare(conn, s.job_search_root, job_id, ClaudeCodeBrain(), load_profile(s.profile_path),
                                     jobs_dir=a.jobs_dir, redo=a.redo, board=a.board, use_bank=not a.no_bank)
     except (ConfigError, intake.IntakeError, fit.FitError, BrainError, ProfileError) as e:
@@ -252,7 +286,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("doctor", help="show configuration and checks").set_defaults(fn=cmd_doctor)
     s = sub.add_parser("intake", help="make the job folder for a posting link (no model call)")
     s.add_argument("url")
-    s.add_argument("--variant", choices=intake.VARIANTS, default="android")
+    s.add_argument("--variant", choices=intake.VARIANTS, default=None,
+                   help="base resume; the fit step keeps it (default: the fit step chooses)")
     s.add_argument("--company", default="")
     s.add_argument("--title", default="")
     s.add_argument("--location", default="")
@@ -275,7 +310,9 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("prepare", help="fit, proposal, answers and a resume preview: the Review 1 package")
     s.add_argument("job_id", nargs="?", help="a job id, or use --url")
     s.add_argument("--url", help="posting link: runs intake first")
-    s.add_argument("--variant", choices=intake.VARIANTS, default="android", help="base resume of the intake (--url)")
+    s.add_argument("--variant", choices=intake.VARIANTS, default=None,
+                   help="base resume; the fit step keeps it (default: the fit step chooses; "
+                        "for a job whose fit already ran, add --redo)")
     s.add_argument("--company", default="")
     s.add_argument("--title", default="")
     s.add_argument("--location", default="")
@@ -284,6 +321,17 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.set_defaults(fn=cmd_prepare)
+    s = sub.add_parser("retry", help="prepare again a job whose posting.md you filled in by hand")
+    s.add_argument("job_id")
+    s.add_argument("--variant", choices=intake.VARIANTS, default=None, help="base resume; the fit step keeps it")
+    s.add_argument("--redo", action="store_true", help="run the steps again even if their files exist")
+    s.add_argument("--no-bank", action="store_true", help="do not reuse answers of the answer bank")
+    s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
+    s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.add_argument("--company", default="", help=argparse.SUPPRESS)
+    s.add_argument("--title", default="", help=argparse.SUPPRESS)
+    s.add_argument("--location", default="", help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_retry, url=None)
     s = sub.add_parser("approve", help="apply the approved changes, build the final PDF, write the answers")
     s.add_argument("job_id")
     s.add_argument("--changes", help="numbers of the changes to apply, for example 1,3 (default: all)")

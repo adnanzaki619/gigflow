@@ -53,3 +53,15 @@ def test_stage_check_in_database(conn):
     conn.execute("INSERT INTO postings (id, company, title) VALUES ('p', 'C', 'T')")
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO applications (id, posting_id, stage) VALUES ('a', 'p', 'nope')")
+
+
+def test_update_row_changes_only_the_named_columns(tmp_path):
+    src = tmp_path / "tracker.csv"
+    write(src, [ROW1, ROW2])
+    assert tracker.update_row(src, "2026-01-03-beta-swe", {"Variant": "", "Next action": "posting text needed"}) == []
+    rows = tracker.read_rows(src)
+    assert rows[1]["Next action"] == "posting text needed" and rows[1]["Title"] == "Software Engineer"
+    assert src.read_bytes().startswith(HEADER.replace(",", ",").encode("utf-8"))
+    assert src.read_bytes().count(b"\r\n") == 3
+    assert tracker.update_row(src, "nobody", {"Variant": "x"}) == ["No row for this job in tracker.csv."]
+    assert "not found" in tracker.update_row(tmp_path / "none.csv", "x", {})[0]

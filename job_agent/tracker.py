@@ -43,6 +43,31 @@ def read_rows(path: Path) -> list[dict[str, str]]:
         return [dict(row) for row in reader]
 
 
+def update_row(path: Path, app_id: str, values: dict[str, str]) -> list[str]:
+    """Set columns of the row(s) of one job in a tracker CSV. Returns notes (empty when it worked)."""
+    path = Path(path)
+    if not path.is_file():
+        return [f"{path.name} not found: not updated."]
+    try:
+        rows = read_rows(path)
+    except (OSError, TrackerError) as e:
+        return [f"{path.name} not updated: {e}"]
+    found = [r for r in rows if r["ID"] == app_id]
+    if not found:
+        return [f"No row for this job in {path.name}."]
+    for row in found:
+        row.update(values)
+    buf = io.StringIO()
+    writer = csv.writer(buf, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    writer.writerow(HEADER)
+    writer.writerows([[r[h] for h in HEADER] for r in rows])
+    try:
+        path.write_bytes(buf.getvalue().encode("utf-8"))
+    except OSError as e:
+        return [f"{path.name} not updated (open in another program?): {e}"]
+    return []
+
+
 def import_csv(conn: sqlite3.Connection, path: Path) -> int:
     """Insert or update every tracker row. The application id is also the posting id."""
     rows = read_rows(path)

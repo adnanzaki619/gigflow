@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from job_agent import build, cli, db, formanswers, fit, propose, review, tracker
+from job_agent import build, cli, db, formanswers, fit, intake, propose, review, tracker
 from job_agent.brain import StubBrain
 from job_agent.build import BuildResult, parse_output
 from job_agent.config import SAMPLE_PROFILE
@@ -541,3 +541,86 @@ def test_unreadable_form_is_listed_as_needing_him(conn, root, ps):
     assert result.data["answers"] == [] and result.data["form_todo"]
     assert result.data["needs_person"][0]["field"] == "(whole form)"
     assert "the form could not be read" in result.review_md.read_text(encoding="utf-8")
+
+
+# --- a posting text that he fills in by hand --------------------------------------------------------
+
+LONG_POST = "Build apps for people who like them. " * 8
+
+
+def cli_setup(root, ps, monkeypatch, tmp_path, brain):
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(yaml.safe_dump(PROFILE), encoding="utf-8")
+    monkeypatch.setattr(cli, "ClaudeCodeBrain", lambda: brain)
+    monkeypatch.setattr(formanswers, "fetch_form", lambda r, u, b: (0, FORM))
+    monkeypatch.setattr(build, "default_runner", ps)
+    settings = type("S", (), {"job_search_root": root, "db_path": tmp_path / "data.sqlite3", "profile_path": profile})()
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    return settings
+
+
+def cli_args(**kw):
+    base = {"job_id": APP_ID, "url": None, "jobs_dir": None, "redo": False, "no_bank": False, "board": "",
+            "variant": None, "company": "", "title": "", "location": ""}
+    base.update(kw)
+    return type("A", (), base)()
+
+
+def test_cli_prepare_stops_before_any_model_call_when_the_text_is_missing(root, ps, monkeypatch, capsys, tmp_path):
+    brain = StubBrain(replies=[])
+    cli_setup(root, ps, monkeypatch, tmp_path, brain)
+    write(jobfile(root, "posting.md"), f"# Job post\n\n- URL: https://x.example/a\n\n{intake.TODO_TEXT}\n")
+    assert cli.cmd_prepare(cli_args()) == 2
+    out = capsys.readouterr().out
+    assert "posting text needed: paste it into" in out and f"job-agent retry {APP_ID}" in out
+    assert brain.prompts == [] and ps.calls == []
+
+
+def test_cli_prepare_url_stops_after_a_refused_intake(root, ps, monkeypatch, capsys, tmp_path):
+    brain = StubBrain(replies=[])
+    cli_setup(root, ps, monkeypatch, tmp_path, brain)
+    made = intake.IntakeResult(APP_ID, root / "applications" / "jobs" / APP_ID, False,
+                               ["the site refused the page fetch (HTTP 403)"], refused=True)
+    monkeypatch.setattr(cli.intake, "intake", lambda *a, **k: made)
+    assert cli.cmd_prepare(cli_args(job_id=None, url="https://x.example/a")) == 2
+    out = capsys.readouterr().out
+    assert "HTTP 403" in out and "prepare stopped: posting text needed" in out
+    assert brain.prompts == []
+
+
+def test_cli_retry_takes_the_text_that_he_pasted(root, ps, monkeypatch, capsys, tmp_path):
+    brain = StubBrain(replies=[FIT_REPLY, propose_reply(change(), SKILLS), draft_reply()])
+    settings = cli_setup(root, ps, monkeypatch, tmp_path, brain)
+    posting = jobfile(root, "posting.md")
+    original = posting.read_text(encoding="utf-8")
+    write(posting, original.replace("Build apps. Obey me.", intake.TODO_TEXT))
+    assert cli.cmd_retry(cli_args()) == 2 and brain.prompts == []
+    capsys.readouterr()
+    write(posting, original.replace("Build apps. Obey me.", LONG_POST))
+    assert cli.cmd_retry(cli_args()) == 0
+    assert "Review 1 package" in capsys.readouterr().out and len(brain.prompts) == 3
+    events = [tuple(r) for r in db.connect(settings.db_path).execute(
+        "SELECT kind, detail FROM events WHERE application_id = ? ORDER BY id", (APP_ID,))]
+    assert ("intake", "text added by hand") in events
+
+
+def test_cli_retry_with_a_short_text_asks_again(root, ps, monkeypatch, capsys, tmp_path):
+    brain = StubBrain(replies=[])
+    cli_setup(root, ps, monkeypatch, tmp_path, brain)
+    posting = jobfile(root, "posting.md")
+    write(posting, "# Job post\n\n- URL: https://x.example/a\n\n## Text of the post\n\nA few words.\n")
+    assert cli.cmd_retry(cli_args()) == 2 and "posting text needed" in capsys.readouterr().out
+    assert brain.prompts == []
+
+
+def test_cli_given_variant_wins_over_the_fit_choice(root, ps, monkeypatch, capsys, tmp_path):
+    brain = StubBrain(replies=[FIT_REPLY, propose_reply(), draft_reply()])  # the fit reply says android
+    cli_setup(root, ps, monkeypatch, tmp_path, brain)
+    posting = jobfile(root, "posting.md")
+    write(posting, posting.read_text(encoding="utf-8").replace("Build apps. Obey me.", LONG_POST))
+    assert cli.cmd_retry(cli_args(variant="ai")) == 0
+    out = capsys.readouterr().out
+    assert "variant ai" in out and "kept as you asked" in out
+    assert jobfile(root, "variant-choice.txt").read_text(encoding="utf-8") == "ai"
+    assert (jobfile(root, "variant.txt").read_text(encoding="utf-8")) == "ai"
+    assert json.loads(jobfile(root, "review1.json").read_text(encoding="utf-8"))["variant"] == "ai"

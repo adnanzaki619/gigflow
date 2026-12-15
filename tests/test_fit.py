@@ -175,3 +175,39 @@ def test_cli(root, tmp_path, monkeypatch, capsys):
         cli.main(["fit", APP_ID])
     out = capsys.readouterr().out
     assert done.value.code == 0 and "NOT ELIGIBLE" in out and "fit high, variant android" in out
+
+
+# --- the variant that he asked for ---------------------------------------------------------------
+
+def test_given_variant_overrides_the_fit_choice(conn, root):
+    folder = root / "applications" / "jobs" / APP_ID
+    intake.set_variant_choice(folder, "ai")
+    result, _ = run(conn, root, reply(variant="software", variant_reason="Backend work."))
+    assert result.report.variant == "ai"
+    assert any("kept as you asked" in m and "'software'" in m for m in result.messages)
+    notes = result.notes.read_text(encoding="utf-8")
+    assert "**Variant.** `ai`: your choice" in notes and "suggested software" in notes
+    row = tracker.read_rows(root / "applications" / "tracker.csv")[0]
+    assert row["Variant"] == "ai"
+    assert conn.execute("SELECT variant FROM applications").fetchone()[0] == "ai"
+    assert "RESUME-ai" in (folder / "resume.md").read_text(encoding="utf-8")
+
+
+def test_without_a_given_variant_the_fit_check_chooses(conn, root):
+    write(root / "resumes" / "src" / "software.md", "RESUME-software\n")
+    result, _ = run(conn, root, reply(variant="software"))
+    assert result.report.variant == "software" and not any("as you asked" in m for m in result.messages)
+
+
+def test_job_that_waits_for_text_moves_on_after_the_fit_check(conn, root):
+    text = tracker_text(stage="intake", variant="")
+    write(root / "applications" / "tracker.csv", text)
+    tracker.update_row(root / "applications" / "tracker.csv", APP_ID, {"Next action": "posting text needed"})
+    conn.execute("INSERT INTO postings (id, company, title) VALUES (?, 'Example Co', 'x')", (APP_ID,))
+    conn.execute("INSERT INTO applications (id, posting_id, stage, next_action) VALUES (?, ?, 'intake', 'posting text needed')",
+                 (APP_ID, APP_ID))
+    run(conn, root)
+    row = tracker.read_rows(root / "applications" / "tracker.csv")[0]
+    assert (row["Stage"], row["Variant"], row["Next action"]) == ("analysis", "android", "send the proposal to Adnan")
+    app = conn.execute("SELECT stage, next_action FROM applications").fetchone()
+    assert tuple(app) == ("analysis", "send the proposal to Adnan")

@@ -12,13 +12,13 @@ import io
 import json
 import re
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
 from .brain import Brain
 from .db import add_event
-from .intake import PLACEHOLDER, TODO_TEXT, VARIANTS
+from .intake import NEXT_PROPOSAL, NEXT_TEXT, PLACEHOLDER, TODO_TEXT, VARIANTS, variant_choice
 from .tracker import HEADER
 
 FITS = ("high", "medium", "low")
@@ -306,8 +306,10 @@ def _update_tracker(path: Path, app_id: str, report: Report) -> list[str]:
     for row in found:
         row[HEADER.index("Variant")] = report.variant
         row[HEADER.index("Fit")] = report.fit
-        if not row[HEADER.index("Stage")]:
+        if row[HEADER.index("Stage")] in ("", "intake"):
             row[HEADER.index("Stage")] = "analysis"
+        if row[HEADER.index("Next action")] == NEXT_TEXT:
+            row[HEADER.index("Next action")] = NEXT_PROPOSAL
     out = io.StringIO()
     csv.writer(out, quoting=csv.QUOTE_ALL, lineterminator="\r\n").writerows(rows)
     try:
@@ -339,8 +341,9 @@ def _store(conn: sqlite3.Connection, app_id: str, posting: str, report: Report) 
         ensure_application(conn, app_id, posting)
         conn.execute(
             """UPDATE applications SET variant = ?, fit = ?, stage = 'analysis',
+                 next_action = CASE WHEN next_action = ? THEN ? ELSE next_action END,
                  updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now') WHERE id = ?""",
-            (report.variant, report.fit, app_id),
+            (report.variant, report.fit, NEXT_TEXT, NEXT_PROPOSAL, app_id),
         )
         add_event(conn, app_id, "analysis",
                   f"fit {report.fit}, variant {report.variant}, eligible {'yes' if report.eligible else 'no'}")
@@ -378,10 +381,18 @@ def run_fit(
         raise FitError(f"{app_id} is at stage '{later[0]}': the analysis is not changed.")
 
     report = ask_report(brain, build_prompt(root, posting))
+    messages: list[str] = []
+    chosen = variant_choice(folder)
+    if chosen and chosen != report.variant:
+        # He asked for this variant (--variant): the fit step reports its own opinion but does not override him.
+        messages.append(f"Variant '{chosen}' kept as you asked; the fit check suggested '{report.variant}'.")
+        report = replace(report, variant=chosen,
+                         variant_reason=f"your choice (--variant); the fit check suggested {report.variant}: "
+                                        f"{report.variant_reason}")
 
     notes = folder / "notes.md"
     _write_notes(notes, app_id, report, now)
-    messages = _switch_resume(root, folder, report.variant, now)
+    messages += _switch_resume(root, folder, report.variant, now)
     messages += _update_tracker(tracker_csv, app_id, report)
     _store(conn, app_id, posting, report)
     return FitResult(report, notes, messages)

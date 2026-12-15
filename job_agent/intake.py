@@ -21,9 +21,15 @@ from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 
+from . import tracker
 from .db import add_event
 
 VARIANTS = ("android", "software", "ai")
+DEFAULT_VARIANT = "android"  # base resume copied into a new job folder when no variant is asked for
+VARIANT_CHOICE = "variant-choice.txt"  # written when he gives --variant: the fit step must not override it
+NEXT_TEXT = "posting text needed"  # next action of a job whose posting.md has no text yet
+NEXT_PROPOSAL = "send the proposal to Adnan"  # the next action new-application.ps1 writes
+MIN_PASTED_TEXT = 200  # characters of a post that he put into posting.md by hand
 PLACEHOLDER = "(put the complete text of the post here)"
 TODO_TEXT = "TODO: take the text of the post from the saved page in archive\\ and put it here."
 ID_LIMIT = 81  # the limit of new-application.ps1
@@ -35,6 +41,14 @@ class IntakeError(Exception):
     pass
 
 
+class PageRefused(IntakeError):
+    """The site answered the page fetch with an HTTP error (403, 405, ...). That is respected, not worked around."""
+
+    def __init__(self, url: str, status: int, reason: str = ""):
+        self.status = status
+        super().__init__(f"the site refused the page fetch (HTTP {status}{' ' + reason if reason else ''}): {url}")
+
+
 @dataclass(frozen=True)
 class Posting:
     url: str
@@ -42,6 +56,7 @@ class Posting:
     title: str = ""
     location: str = ""
     text: str = ""  # empty when the site has no public API; then the saved page is read
+    refused: str = ""  # why the page could not be fetched, if the site refused it
 
 
 @dataclass
@@ -50,18 +65,26 @@ class IntakeResult:
     folder: Path
     has_text: bool
     messages: list[str] = field(default_factory=list)
+    refused: bool = False  # the site refused the page fetch
 
 
 # --- reading the posting --------------------------------------------------
 
-def fetch_text(url: str) -> str:
+def fetch_page(url: str) -> tuple[str, str]:
+    """(final URL after redirects, text). An HTTP error from the site is PageRefused."""
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=40) as response:
             charset = response.headers.get_content_charset() or "utf-8"
-            return response.read().decode(charset, errors="replace")
+            return response.geturl() or url, response.read().decode(charset, errors="replace")
+    except urllib.error.HTTPError as e:
+        raise PageRefused(url, e.code, str(e.reason or "")) from None
     except (urllib.error.URLError, OSError, ValueError, LookupError) as e:
         raise IntakeError(f"Could not read {url}: {e}") from None
+
+
+def fetch_text(url: str) -> str:
+    return fetch_page(url)[1]
 
 
 class _TextExtractor(HTMLParser):
@@ -194,6 +217,9 @@ def read_posting(url: str, board: str = "") -> tuple[Posting, list[str]]:
         notes.append(f"job board API: {e}")
     try:
         return _page_title(url), notes
+    except PageRefused as e:
+        notes.append(str(e))
+        return Posting(url, refused=str(e)), notes
     except IntakeError as e:
         notes.append(str(e))
         return Posting(url), notes
@@ -254,17 +280,31 @@ def _write_text(posting_md: Path, text: str) -> None:
             return
 
 
-def _add_row(conn: sqlite3.Connection, app_id: str, posting: Posting, variant: str, day: date, has_text: bool) -> None:
+def post_text_missing(posting_md: Path, minimum: int = 1) -> bool:
+    """True when posting.md still has the placeholder or the TODO line, or no text under `## Text of the post`."""
+    content = posting_md.read_bytes().decode("utf-8-sig", errors="replace")
+    if PLACEHOLDER in content or TODO_TEXT in content:
+        return True
+    content = content.replace("\r\n", "\n")
+    m = re.search(r"(?ms)^## Text of the post[ \t]*\n(.*)\Z", content)
+    return len((m.group(1) if m else content).strip()) < minimum
+
+
+def _add_row(conn: sqlite3.Connection, app_id: str, posting: Posting, variant: str, day: date, has_text: bool) -> bool:
+    """Add the database rows. The variant stays empty until he asks for one or the fit step chooses it.
+    Returns True if the application row is new."""
     with conn:
         conn.execute(
             "INSERT OR IGNORE INTO postings (id, company, title, url, location, found_on) VALUES (?, ?, ?, ?, ?, ?)",
             (app_id, posting.company, posting.title, posting.url, posting.location, day.isoformat()),
         )
-        conn.execute(
-            "INSERT OR IGNORE INTO applications (id, posting_id, variant, stage) VALUES (?, ?, ?, 'intake')",
-            (app_id, app_id, variant),
-        )
+        new = conn.execute(
+            "INSERT OR IGNORE INTO applications (id, posting_id, variant, stage, next_action) "
+            "VALUES (?, ?, ?, 'intake', ?)",
+            (app_id, app_id, variant, "" if has_text else NEXT_TEXT),
+        ).rowcount > 0
         add_event(conn, app_id, "intake", "text saved" if has_text else "text step open")
+    return new
 
 
 def intake(
@@ -272,7 +312,7 @@ def intake(
     root: Path,
     url: str,
     *,
-    variant: str = "android",
+    variant: str | None = None,
     company: str = "",
     title: str = "",
     location: str = "",
@@ -281,7 +321,7 @@ def intake(
 ) -> IntakeResult:
     day = day or date.today()
     url = url.strip()
-    if variant not in VARIANTS:
+    if variant is not None and variant not in VARIANTS:
         raise IntakeError(f"Unknown variant: {variant}")
     new_tool = root / "tools" / "new-application.ps1"
     archive_tool = root / "tools" / "archive-posting.ps1"
@@ -306,26 +346,58 @@ def intake(
 
     jobs = root / "applications" / "jobs"
     app_id = _free_id(conn, jobs, posting, day)
-    run_tool(new_tool, Id=app_id, Variant=variant, Company=posting.company, Title=posting.title,
+    run_tool(new_tool, Id=app_id, Variant=variant or DEFAULT_VARIANT, Company=posting.company, Title=posting.title,
              Url=url, Location=posting.location)
     folder = jobs / app_id
     posting_md = folder / "posting.md"
     if not posting_md.is_file():
         raise IntakeError(f"new-application.ps1 did not make {posting_md}")
 
-    try:
-        output = run_tool(archive_tool, Id=app_id, Url=url, Board=board)
-        messages += [line for line in output.splitlines() if line.startswith("NOT SAVED")]
-    except IntakeError as e:
-        messages.append(str(e))
-    if not any((folder / "archive").glob("post-page-*.html")):
-        messages.append("The raw page is not in archive\\: save it by hand.")
+    if variant:
+        set_variant_choice(folder, variant)
 
     text = posting.text
-    if not text:
-        text = saved_page_text(folder)
-        if text:
-            messages.append("Posting text taken from the saved page: check that it is complete.")
+    if found.refused and not text:
+        # The site said no. Nothing else is tried: no other tool, no other headers.
+        pass
+    else:
+        try:
+            output = run_tool(archive_tool, Id=app_id, Url=url, Board=board)
+            messages += [line for line in output.splitlines() if line.startswith("NOT SAVED")]
+        except IntakeError as e:
+            messages.append(str(e))
+        if not any((folder / "archive").glob("post-page-*.html")):
+            messages.append("The raw page is not in archive\\: save it by hand.")
+        if not text:
+            text = saved_page_text(folder)
+            if text:
+                messages.append("Posting text taken from the saved page: check that it is complete.")
     _write_text(posting_md, text or TODO_TEXT)
-    _add_row(conn, app_id, posting, variant, day, bool(text))
-    return IntakeResult(app_id, folder, bool(text), messages)
+    has_text = not post_text_missing(posting_md)
+    if not has_text:
+        messages.append(f"{NEXT_TEXT}: paste the text of the post into {posting_md}")
+    new = _add_row(conn, app_id, posting, variant or "", day, has_text)
+    tracker_csv = root / "applications" / "tracker.csv"
+    if new and tracker_csv.is_file():
+        # new-application.ps1 wrote the base variant and the next action of a job that has its text.
+        row = {"Variant": variant or ""}
+        if not has_text:
+            row.update({"Stage": "intake", "Next action": NEXT_TEXT})
+        messages += tracker.update_row(tracker_csv, app_id, row)
+    return IntakeResult(app_id, folder, has_text, messages, refused=bool(found.refused and not found.text))
+
+
+def set_variant_choice(folder: Path, variant: str) -> None:
+    """Remember the variant that he asked for: the fit step keeps it."""
+    if variant not in VARIANTS:
+        raise IntakeError(f"Unknown variant: {variant}")
+    (folder / VARIANT_CHOICE).write_bytes(variant.encode("utf-8"))
+
+
+def variant_choice(folder: Path) -> str:
+    path = folder / VARIANT_CHOICE
+    try:
+        value = path.read_text(encoding="utf-8-sig").strip().lower() if path.is_file() else ""
+    except OSError:
+        return ""
+    return value if value in VARIANTS else ""

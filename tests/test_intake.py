@@ -1,11 +1,15 @@
+import csv
+import io
 import json
 import sqlite3
 import subprocess
+import urllib.error
+import urllib.request
 from datetime import date
 
 import pytest
 
-from job_agent import db, intake
+from job_agent import db, intake, tracker
 from job_agent.config import load_settings
 
 DAY = date(2026, 1, 15)
@@ -22,6 +26,22 @@ class FakeTools:
         self.calls = []
         self.archive_exit = 0
 
+    def add_tracker_row(self, params):
+        """What the tool does: a row with the variant, stage analysis and the next action of a ready job."""
+        path = self.root / "applications" / "tracker.csv"
+        rows = tracker.read_rows(path) if path.is_file() else []
+        if any(r["ID"] == params["Id"] for r in rows):
+            return
+        row = {h: "" for h in tracker.HEADER}
+        row.update({"ID": params["Id"], "Company": params.get("Company", ""), "Variant": params["Variant"],
+                    "Stage": "analysis", "Next action": "send the proposal to Adnan"})
+        rows.append(row)
+        out = io.StringIO()
+        w = csv.writer(out, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+        w.writerow(tracker.HEADER)
+        w.writerows([[r[h] for h in tracker.HEADER] for r in rows])
+        path.write_bytes(out.getvalue().encode("utf-8"))
+
     def __call__(self, cmd, **kwargs):
         script = cmd[cmd.index("-File") + 1]
         rest = cmd[cmd.index("-File") + 2 :]
@@ -30,6 +50,7 @@ class FakeTools:
         folder = self.root / "applications" / "jobs" / params["Id"]
         if script.endswith("new-application.ps1"):
             folder.mkdir(parents=True, exist_ok=True)
+            self.add_tracker_row(params)
             posting = folder / "posting.md"
             if not posting.exists():
                 posting.write_text(f"# Job post\n\n- URL: {params['Url']}\n\n{intake.PLACEHOLDER}\n", encoding="utf-8")
@@ -64,6 +85,8 @@ def web(monkeypatch):
     def fake(url):
         if url not in pages:
             raise intake.IntakeError(f"Could not read {url}")
+        if isinstance(pages[url], Exception):
+            raise pages[url]
         return pages[url]
 
     monkeypatch.setattr(intake, "fetch_text", fake)
@@ -218,3 +241,90 @@ def test_nearly_empty_saved_page_counts_as_no_text(tmp_path):
     (tmp_path / "archive").mkdir()
     (tmp_path / "archive" / "post-page-1.html").write_text("<div id=app></div><p>Loading</p>", encoding="utf-8")
     assert intake.saved_page_text(tmp_path) == ""
+
+
+# --- a site that refuses the page fetch ----------------------------------------------------------
+
+REFUSED_URL = "https://careers.example.com/jobs/405"
+
+
+def tracker_row(root, app_id):
+    return next(r for r in tracker.read_rows(root / "applications" / "tracker.csv") if r["ID"] == app_id)
+
+
+def test_refused_page_stops_cleanly_and_asks_for_the_text(conn, root, tools, web):
+    web[REFUSED_URL] = intake.PageRefused(REFUSED_URL, 405, "Method Not Allowed")
+    result = intake.intake(conn, root, REFUSED_URL, company="Example", title="Dev", day=DAY)
+    assert not result.has_text and result.refused
+    assert any("HTTP 405" in m for m in result.messages)
+    assert any("posting text needed: paste the text of the post into" in m for m in result.messages)
+    # Nothing else is tried against the site: only the folder tool ran, not the page archiver.
+    assert [c[0].rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for c in tools.calls] == ["new-application.ps1"]
+    assert intake.TODO_TEXT in (result.folder / "posting.md").read_text(encoding="utf-8")
+
+
+def test_refusal_does_not_change_the_request_headers(monkeypatch):
+    seen = []
+
+    def fake(request, timeout=0):
+        seen.append(dict(request.header_items()))
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    with pytest.raises(intake.PageRefused) as caught:
+        intake.fetch_page(REFUSED_URL)
+    assert caught.value.status == 403 and "HTTP 403" in str(caught.value)
+    assert seen == [{"User-agent": intake.USER_AGENT}]  # asked once, with the plain agent name, never again
+
+
+def test_network_error_is_not_a_refusal(monkeypatch):
+    with pytest.raises(intake.IntakeError) as caught:
+        intake.fetch_page(REFUSED_URL)
+    assert not isinstance(caught.value, intake.PageRefused)
+
+
+def test_failed_intake_leaves_no_misleading_row(conn, root, tools, web):
+    web[REFUSED_URL] = intake.PageRefused(REFUSED_URL, 403)
+    result = intake.intake(conn, root, REFUSED_URL, company="Example", title="Dev", day=DAY)
+    row = tracker_row(root, result.application_id)
+    assert (row["Variant"], row["Stage"], row["Next action"]) == ("", "intake", "posting text needed")
+    app = conn.execute("SELECT variant, stage, next_action FROM applications").fetchone()
+    assert tuple(app) == ("", "intake", "posting text needed")
+    # The base resume copy is still the default one; that is only the file, not a choice.
+    assert tools.calls[0][1]["Variant"] == "android"
+
+
+def test_intake_with_text_has_no_variant_before_the_fit_check(conn, root, tools, web):
+    web["https://api.ashbyhq.com/posting-api/job-board/example-labs"] = ashby_board()
+    result = intake.intake(conn, root, ASHBY_URL, day=DAY)
+    row = tracker_row(root, result.application_id)
+    assert row["Variant"] == "" and row["Next action"] == "send the proposal to Adnan"
+    assert conn.execute("SELECT variant FROM applications").fetchone()[0] == ""
+
+
+def test_a_variant_that_he_gives_is_recorded(conn, root, tools, web):
+    web[REFUSED_URL] = intake.PageRefused(REFUSED_URL, 403)
+    result = intake.intake(conn, root, REFUSED_URL, variant="ai", company="Example", title="Dev", day=DAY)
+    assert tracker_row(root, result.application_id)["Variant"] == "ai"
+    assert tools.calls[0][1]["Variant"] == "ai"
+    assert intake.variant_choice(result.folder) == "ai"
+    with pytest.raises(intake.IntakeError):
+        intake.intake(conn, root, REFUSED_URL, variant="web", company="Example", title="Dev")
+
+
+def test_second_intake_of_the_same_link_keeps_the_row(conn, root, tools, web):
+    web[REFUSED_URL] = intake.PageRefused(REFUSED_URL, 403)
+    first = intake.intake(conn, root, REFUSED_URL, company="Example", title="Dev", day=DAY)
+    tracker.update_row(root / "applications" / "tracker.csv", first.application_id, {"Variant": "software"})
+    intake.intake(conn, root, REFUSED_URL, company="Example", title="Dev", day=DAY)
+    assert tracker_row(root, first.application_id)["Variant"] == "software"
+
+
+def test_post_text_missing(tmp_path):
+    posting = tmp_path / "posting.md"
+    posting.write_text(f"# Job\n\n## Text of the post\n\n{intake.TODO_TEXT}\n", encoding="utf-8")
+    assert intake.post_text_missing(posting)
+    posting.write_text("# Job\n\n## Text of the post\n\n\n", encoding="utf-8")
+    assert intake.post_text_missing(posting)
+    posting.write_text("# Job\r\n\r\n## Text of the post\r\n\r\nWe build apps.\r\n", encoding="utf-8")
+    assert not intake.post_text_missing(posting) and intake.post_text_missing(posting, 200)

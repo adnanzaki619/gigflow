@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import answers as bank
+from . import formboard
 from . import profile as prof
 from .brain import Brain
 from .db import add_event
@@ -259,6 +260,23 @@ def fetch_form(root: Path, url: str, board: str = "") -> tuple[int, str]:
     except (OSError, subprocess.TimeoutExpired) as e:
         raise AnswersError(f"show-form.ps1 did not run: {e}") from None
     return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+
+def board_runner(folder: Path, find: Callable[..., Any] | None = None) -> Callable[[Path, str, str], tuple[int, str]]:
+    """fetch_form, but a link that does not name its board (a company careers page on a Greenhouse or
+    Ashby board) is first looked up in the saved page and in the redirects. If the guess gives nothing, the
+    original link is tried as it is, so the answer is the same as without the lookup."""
+    find = find or formboard.resolve
+
+    def run(root: Path, url: str, board: str) -> tuple[int, str]:
+        target = find(folder, url)
+        if target is not None and target.url != url:
+            code, text = fetch_form(root, target.url, board or target.board)
+            if code == 0:
+                return code, text
+        return fetch_form(root, url, board)
+
+    return run
 
 
 def load_form(
@@ -954,7 +972,7 @@ def run_answers(
     if PLACEHOLDER in posting or TODO_TEXT in posting:
         raise AnswersError(f"The text of the post is missing: put it into {posting_md}")
 
-    form, messages = load_form(folder, root, posting_url(posting), board, now, form_runner or fetch_form)
+    form, messages = load_form(folder, root, posting_url(posting), board, now, form_runner or board_runner(folder))
     row = conn.execute("SELECT variant FROM applications WHERE id = ?", (app_id,)).fetchone()
     variant_file = folder / "variant.txt"
     variant = variant_file.read_text(encoding="utf-8-sig").strip().lower() if variant_file.is_file() else ""
