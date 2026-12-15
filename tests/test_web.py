@@ -1,0 +1,609 @@
+"""The dashboard with FastAPI's TestClient: temp folders, a stub for approve, no network, no model, no PowerShell."""
+
+import argparse
+import json
+import logging
+import zlib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from test_review import ps, root  # noqa: E402,F401  (fixtures of the review tests)
+
+from job_agent import cli, db, review, tracker  # noqa: E402
+from job_agent.web import auth, data, icons, serve  # noqa: E402
+from job_agent.web.app import Dashboard, create_app  # noqa: E402
+
+JOB = "2026-01-15-example-co-mobile-engineer"
+OTHER = "2026-01-10-sample-inc-backend-developer"
+TOKEN = "t" * 43
+
+PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + b"\x00" * 13 + b"\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def package(**kw):
+    base = {
+        "job": JOB, "made_on": "2026-01-15 10:05", "approved": False, "stage": "proposal sent",
+        "link": "https://jobs.example.com/example/abc", "company": "Example Co", "title": "Mobile Engineer",
+        "location": "Springfield, ON (hybrid)", "eligible": True, "eligibility_reason": "Remote is listed.",
+        "fit": "high", "fit_reason": "Meets each required item.", "variant": "android",
+        "variant_reason": "The work is a mobile app.",
+        "changes": [
+            {"n": 1, "kind": "replace", "where": "Summary, last sentence", "now": "Old summary text.",
+             "new": "New summary text.", "position": 0, "keyword": "mobile apps", "sources": ["PL1", "C:Compose"],
+             "why": "Uses the words of the post.", "flags": ["longer than the old text"], "rejected": []},
+            {"n": 2, "kind": "replace", "where": "Point 2", "now": "Old point.", "new": "New point.", "position": 0,
+             "keyword": "accessibility", "sources": ["R16"], "why": "", "flags": [], "rejected": []},
+            {"n": 3, "kind": "move", "where": "Skills", "now": "Kotlin first", "new": "", "position": 1,
+             "keyword": "Kotlin", "sources": ["PL4"], "why": "", "flags": [], "rejected": []},
+        ],
+        "rejected": [{"kind": "replace", "where": "Point 5", "rejected": ["not in the kit"]}],
+        "gaps": ["Terraform", "GraphQL"], "question": "Did you measure start-up time?",
+        "answers": [
+            {"n": 1, "field": "Full name", "kind": "text", "required": True, "answer": "Jane Doe", "source": "standing",
+             "source_ids": ["profile:contact.full_name"], "flags": [], "needs_person": "", "note": ""},
+            {"n": 2, "field": "Resume", "kind": "file", "required": True, "answer": "C:\\secret\\path\\resume.pdf",
+             "source": "standing", "source_ids": [], "flags": [], "needs_person": "", "note": ""},
+            {"n": 3, "field": "Tell us about a feature you built.", "kind": "long", "required": True,
+             "answer": "I built it. It shipped.", "source": "draft", "source_ids": ["R16", "WR8"],
+             "flags": ["CONFIRM: check the number"], "needs_person": "", "note": ""},
+            {"n": 4, "field": "What salary do you expect?", "kind": "text", "required": True, "answer": "",
+             "source": "standing", "source_ids": ["profile:salary.required_field"], "flags": [],
+             "needs_person": "a salary is required: he decides it for this post", "note": ""},
+        ],
+        "form_page": "https://jobs.example.com/example/abc/application", "form_todo": "",
+        "needs_person": [{"n": 4, "field": "What salary do you expect?", "reason": "a salary is required"}],
+        "build": {"ready": True, "pages": "1 (limit 1)", "free_pt": 27.8, "checks_pass": 27, "checks_fail": 0,
+                  "first_job_points": 6, "pdf": "x", "picture": "C:/elsewhere/preview/page-0115-1005.png",
+                  "problems": [], "changes_that_add_lines": [2], "explanation": ""},
+        "preview_pdf": "C:\\elsewhere\\preview\\Jane-Doe-Resume.pdf",
+        "steps": ["fit: kept", "propose: kept", "answers: ran (1 model calls)", "preview: READY"],
+    }
+    base.update(kw)
+    return base
+
+
+def answers_json():
+    p = package()
+    return {"job": JOB, "approved": False, "form_page": p["form_page"], "todo": "",
+            "fields": [dict(a, type=a["kind"], options=[], base="") for a in p["answers"]],
+            "needs_person": list(p["needs_person"])}
+
+
+def wjson(path, doc):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+
+def add_job(conn, app_id, company, title, stage, fit="", variant="android"):
+    with conn:
+        conn.execute("INSERT INTO postings (id, company, title, url, location) VALUES (?, ?, ?, ?, ?)",
+                     (app_id, company, title, "https://jobs.example.com/x", "Springfield, ON"))
+        conn.execute("INSERT INTO applications (id, posting_id, variant, fit, stage) VALUES (?, ?, ?, ?, ?)",
+                     (app_id, app_id, variant, fit, stage))
+
+
+class Recorder:
+    """Stands in for review.run_approve: records the call and returns what the real one returns."""
+
+    def __init__(self, ready=True, error=None):
+        self.calls = []
+        self.ready = ready
+        self.error = error
+
+    def __call__(self, conn, root, app_id, *, changes=None, skip=None, jobs_dir=None, runner=None, **kw):
+        self.calls.append({"id": app_id, "changes": changes, "skip": skip})
+        if self.error:
+            raise self.error
+        build = SimpleNamespace(ready=self.ready, pages="1 (limit 1)", free_pt=30.5, checks_pass=27, checks_fail=0,
+                                problems=[] if self.ready else ["the PDF does not have exactly 1 page"],
+                                explanation="" if self.ready else "Point 2 adds a line.")
+        return SimpleNamespace(app_id=app_id, approved=changes or [1, 2, 3], skipped=skip or [], build=build,
+                               ready=self.ready, messages=["a note"])
+
+
+@pytest.fixture
+def world(tmp_path):
+    root = tmp_path / "ws"
+    jobs = root / "applications" / "jobs"
+    folder = jobs / JOB
+    wjson(folder / "review1.json", package())
+    wjson(folder / "answers.json", answers_json())
+    wjson(folder / "proposal.json", {"variant": "android", "changes": package()["changes"], "approved": False})
+    (folder / "preview").mkdir(parents=True)
+    (folder / "preview" / "page-0115-1005.png").write_bytes(PNG)
+    (folder / "preview" / "Jane-Doe-Resume.pdf").write_bytes(b"%PDF-1.4 preview")
+    (jobs / OTHER).mkdir(parents=True)
+    (root / "applications" / "tracker.csv").write_bytes(
+        ("\r\n".join(['"' + '","'.join(tracker.HEADER) + '"',
+                      '"' + '","'.join([JOB, "Example Co", "Mobile Engineer", "", "", "android", "high", "", "",
+                                        "proposal sent", "", "", "", "", "", ""]) + '"']) + "\r\n").encode("utf-8"))
+    conn = db.connect(tmp_path / "data" / "job-agent.sqlite3")
+    add_job(conn, JOB, "Example Co", "Mobile Engineer", "proposal sent", "high")
+    add_job(conn, OTHER, "Sample Inc", "Backend Developer", "analysis", "medium", "software")
+    conn.close()
+    return SimpleNamespace(tmp=tmp_path, root=root, jobs=jobs, folder=folder, db_path=tmp_path / "data" / "job-agent.sqlite3",
+                           recorder=Recorder())
+
+
+def make_client(world, *, token=None, approver=None, hosts=("testserver",), runner=None):
+    dash = Dashboard(root=world.root, db_path=world.db_path, token=token, approver=approver or world.recorder,
+                     runner=runner)
+    app = create_app(dash, allowed_hosts=list(hosts) if hosts else None)
+    return TestClient(app, follow_redirects=False), dash
+
+
+@pytest.fixture
+def client(world):
+    return make_client(world)[0]
+
+
+def sql(world, query, *args):
+    conn = db.connect(world.db_path)
+    try:
+        return conn.execute(query, args).fetchall()
+    finally:
+        conn.close()
+
+
+# --- the queue ----------------------------------------------------------------------------------
+
+def test_home_shows_counts_and_puts_the_review_first(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    html = r.text
+    assert "1</div>" in html and "job needs" in html and "2 jobs in the queue" in html
+    assert html.index("Example Co") < html.index("Sample Inc")  # the package waiting for review comes first
+    assert "review 1" in html and "fit high" in html and "no package yet" in html
+    assert 'href="/?stage=analysis"' in html and 'href="/job/' + JOB + '"' in html
+
+
+def test_home_filters_by_stage(client):
+    html = client.get("/", params={"stage": "analysis"}).text
+    assert "Sample Inc" in html and "Example Co" not in html
+
+
+def test_home_is_empty_without_jobs(world):
+    conn = db.connect(world.db_path)
+    with conn:
+        conn.execute("DELETE FROM applications")
+    conn.close()
+    assert "No jobs" in make_client(world)[0].get("/").text
+
+
+# --- the card -------------------------------------------------------------------------------------
+
+def test_card_shows_the_whole_package(client):
+    html = client.get(f"/job/{JOB}").text
+    for text in ["Example Co", "Mobile Engineer", "Springfield, ON (hybrid)", "Meets each required item.", "Remote is listed.",
+                 "Old summary text.", "New summary text.", "PL1", "C:Compose", "CHECK: longer than the old text",
+                 "ADDS A LINE", "Move to position 1", "Rejected by the checks", "Terraform", "Did you measure start-up time?",
+                 "Jane Doe", "profile:contact.full_name", "CONFIRM: check the number", "NEEDS YOU: a salary is required",
+                 "Needs you (1)", "READY.", "27 checks pass", "How this package was made", "R16", "WR8"]:
+        assert text in html, text
+    assert f'src="/job/{JOB}/f/preview-page"' in html
+    assert 'name="change" value="3"' in html and 'name="action" value="all"' in html
+    assert 'rel="noopener noreferrer"' in html
+    assert "manifest.webmanifest" in html and "apple-touch-icon" in html
+
+
+def test_card_leaks_no_local_path_and_has_no_external_resource(client):
+    html = client.get(f"/job/{JOB}").text
+    assert "C:\\" not in html and "C:/" not in html and "secret" not in html
+    assert "(final)" not in html and "preview, see above" in html
+    for url in ("http://", "https://"):
+        for part in html.split(url)[1:]:
+            assert part.startswith(("jobs.example.com")), part[:40]  # only links to the posting and the form page
+
+
+def test_posting_link_that_is_not_http_is_not_a_link(world):
+    wjson(world.folder / "review1.json", package(link="javascript:alert(1)", form_page="javascript:alert(2)"))
+    html = make_client(world)[0].get(f"/job/{JOB}").text
+    assert "javascript:" not in html
+
+
+def test_card_text_is_escaped(world):
+    wjson(world.folder / "review1.json", package(company="<script>x</script>"))
+    html = make_client(world)[0].get(f"/job/{JOB}").text
+    assert "<script>x" not in html and "&lt;script&gt;" in html
+
+
+def test_card_of_a_job_without_package(client):
+    html = client.get(f"/job/{OTHER}").text
+    assert "no Review 1 package" in html.replace("has no Review 1 package", "no Review 1 package")
+    assert 'name="action"' not in html
+
+
+def test_card_of_not_eligible_job_has_no_approve_buttons(world):
+    wjson(world.folder / "review1.json", package(eligible=False, eligibility_reason="Needs citizenship."))
+    html = make_client(world)[0].get(f"/job/{JOB}").text
+    assert "Not eligible." in html and "Needs citizenship." in html and 'name="action"' not in html
+    assert "Skip this job" in html
+
+
+def test_card_not_ready_build_shows_the_problems(world):
+    build = package()["build"] | {"ready": False, "problems": ["the PDF does not have exactly 1 page"],
+                                  "explanation": "Change 2 adds a line."}
+    wjson(world.folder / "review1.json", package(build=build))
+    html = make_client(world)[0].get(f"/job/{JOB}").text
+    assert "NOT READY." in html and "exactly 1 page" in html and "Change 2 adds a line." in html
+
+
+def test_unknown_and_malformed_ids_are_404(client):
+    assert client.get("/job/2099-01-01-nobody-nothing-here").status_code == 404
+    assert client.get("/job/..%2F..%2Fsecret").status_code == 404
+    assert client.get("/job/A.B").status_code == 404
+    assert client.post("/job/..%2Fx/skip").status_code in (404, 405)
+
+
+def test_files_are_found_by_pattern_in_the_job_folder(client):
+    r = client.get(f"/job/{JOB}/f/preview-page")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png" and r.content == PNG
+    r = client.get(f"/job/{JOB}/f/preview-pdf")
+    assert r.status_code == 200 and r.content.startswith(b"%PDF")
+    assert client.get(f"/job/{JOB}/f/final-pdf").status_code == 404  # no final build yet
+    assert client.get(f"/job/{JOB}/f/resume.md").status_code == 404
+    assert client.get(f"/job/{JOB}/f/..%2Fanswers.json").status_code == 404
+
+
+def test_security_headers(client):
+    r = client.get("/")
+    assert "default-src 'self'" in r.headers["content-security-policy"]
+    assert r.headers["x-frame-options"] == "DENY" and r.headers["cache-control"] == "no-store"
+
+
+# --- approve ---------------------------------------------------------------------------------------
+
+def test_approve_all_calls_the_approve_code_and_reports_once(world):
+    client, dash = make_client(world)
+    r = client.post(f"/job/{JOB}/approve", data={"action": "all"})
+    assert r.status_code == 303 and r.headers["location"] == f"/job/{JOB}"
+    assert world.recorder.calls == [{"id": JOB, "changes": None, "skip": None}]
+    html = client.get(f"/job/{JOB}").text
+    assert "Approved. The final PDF is built." in html and "27 checks pass" in html and "a note" in html
+    assert "Approved. The final PDF" not in client.get(f"/job/{JOB}").text  # shown once
+
+
+def test_approve_ticked_changes_only(world, client):
+    client.post(f"/job/{JOB}/approve", data={"action": "selected", "change": ["3", "1", "3"]})
+    assert world.recorder.calls == [{"id": JOB, "changes": [1, 3], "skip": None}]
+
+
+def test_approve_ticked_with_nothing_ticked_does_not_approve(world, client):
+    client.post(f"/job/{JOB}/approve", data={"action": "selected"})
+    assert world.recorder.calls == []
+    assert "No change is ticked" in client.get(f"/job/{JOB}").text
+
+
+def test_approve_without_changes_skips_every_change(world, client):
+    client.post(f"/job/{JOB}/approve", data={"action": "none"})
+    assert world.recorder.calls == [{"id": JOB, "changes": None, "skip": [1, 2, 3]}]
+
+
+def test_approve_unknown_action_and_unknown_change(world, client):
+    client.post(f"/job/{JOB}/approve", data={"action": "submit"})
+    assert world.recorder.calls == [] and "Unknown action" in client.get(f"/job/{JOB}").text
+    client.post(f"/job/{JOB}/approve", data={"action": "selected", "change": "abc"})
+    assert world.recorder.calls == []
+
+
+def test_approve_refusal_is_shown_and_nothing_else_happens(world):
+    client, _ = make_client(world, approver=Recorder(error=review.ReviewError("the job is at the wrong stage")))
+    assert client.post(f"/job/{JOB}/approve", data={"action": "all"}).status_code == 303
+    assert "Not approved: the job is at the wrong stage" in client.get(f"/job/{JOB}").text
+
+
+def test_approve_with_a_build_that_is_not_ready(world):
+    client, _ = make_client(world, approver=Recorder(ready=False))
+    client.post(f"/job/{JOB}/approve", data={"action": "all"})
+    html = client.get(f"/job/{JOB}").text
+    assert "NOT READY" in html and "exactly 1 page" in html and "Point 2 adds a line." in html
+
+
+def test_an_unexpected_error_names_only_its_class_in_page_and_log(world, caplog):
+    client, _ = make_client(world, approver=Recorder(error=RuntimeError("Example Co secret detail")))
+    with caplog.at_level(logging.DEBUG):
+        client.post(f"/job/{JOB}/approve", data={"action": "all"})
+        html = client.get(f"/job/{JOB}").text
+    assert "RuntimeError" in html and "secret detail" not in html
+    assert "secret detail" not in caplog.text and "Example Co" not in caplog.text
+
+
+def test_a_running_action_blocks_another(world):
+    client, dash = make_client(world)
+    assert dash.lock.acquire(blocking=False)
+    try:
+        client.post(f"/job/{JOB}/approve", data={"action": "all"})
+    finally:
+        dash.lock.release()
+    assert world.recorder.calls == []
+    assert "Another action is still running" in client.get(f"/job/{JOB}").text
+
+
+def test_after_approval_the_card_shows_the_result_and_no_buttons(world):
+    wjson(world.folder / "proposal.json", {"variant": "android", "changes": package()["changes"], "approved": True,
+                                          "approved_on": "2026-01-15 10:30", "approved_changes": [1, 3],
+                                          "skipped_changes": [2]})
+    (world.folder / "page-0115-1030.png").write_bytes(PNG)
+    (world.folder / "Jane-Doe-Resume.pdf").write_bytes(b"%PDF-1.4 final")
+    conn = db.connect(world.db_path)
+    with conn:
+        conn.execute("UPDATE applications SET stage = 'pdf approved' WHERE id = ?", (JOB,))
+    conn.close()
+    html = make_client(world)[0].get(f"/job/{JOB}").text
+    assert "pdf approved" in html and "changes 1, 3; skipped 2" in html
+    assert 'name="action"' not in html and "/f/final-pdf" in html and "Edit this answer" not in html
+    assert make_client(world)[0].get(f"/job/{JOB}/f/final-pdf").content.endswith(b"final")
+
+
+# --- skip -------------------------------------------------------------------------------------------
+
+def test_skip_closes_the_job_in_database_and_tracker(world, client):
+    assert client.post(f"/job/{JOB}/skip").status_code == 303
+    row = sql(world, "SELECT stage, result FROM applications WHERE id = ?", JOB)[0]
+    assert (row["stage"], row["result"]) == ("closed", "skipped by you")
+    assert sql(world, "SELECT kind, detail FROM events WHERE application_id = ?", JOB)[0][:] == ("skipped", "from stage proposal sent")
+    tracker_row = tracker.read_rows(world.root / "applications" / "tracker.csv")[0]
+    assert (tracker_row["Stage"], tracker_row["Result"]) == ("closed", "skipped by you")
+    html = client.get(f"/job/{JOB}").text
+    assert "Skipped. The job is closed" in html and "Skipped by you." in html and 'name="action"' not in html
+    assert "skipped" in client.get("/").text
+
+
+def test_skip_is_refused_after_the_application_went_out(world, client):
+    conn = db.connect(world.db_path)
+    with conn:
+        conn.execute("UPDATE applications SET stage = 'applied' WHERE id = ?", (JOB,))
+    conn.close()
+    client.post(f"/job/{JOB}/skip")
+    assert sql(world, "SELECT stage FROM applications WHERE id = ?", JOB)[0][0] == "applied"
+    assert "cannot be skipped" in client.get(f"/job/{JOB}").text
+
+
+# --- edit an answer ---------------------------------------------------------------------------------
+
+def test_edit_answer_changes_both_files_and_clears_the_needs_you(world, client):
+    r = client.post(f"/job/{JOB}/answer/4", data={"text": "CAD 150,000\r\nnegotiable"})
+    assert r.status_code == 303 and r.headers["location"] == f"/job/{JOB}#answer-4"
+    answers = json.loads((world.folder / "answers.json").read_text(encoding="utf-8"))
+    package_ = json.loads((world.folder / "review1.json").read_text(encoding="utf-8"))
+    for doc, rows in ((answers, answers["fields"]), (package_, package_["answers"])):
+        field = next(f for f in rows if f["n"] == 4)
+        assert field["answer"] == "CAD 150,000\nnegotiable" and field["needs_person"] == "" and field["edited_by_you"] is True
+        assert doc["needs_person"] == []
+        assert next(f for f in rows if f["n"] == 3)["answer"] == "I built it. It shipped."  # others untouched
+    html = client.get(f"/job/{JOB}").text
+    assert "edited by you" in html and "Needs you (" not in html and "CAD 150,000" in html
+    detail = sql(world, "SELECT detail FROM events WHERE kind = 'answer edited'")[0][0]
+    assert detail == "field 4"  # the text is not copied into the event log
+
+
+def test_edit_answer_empty_text_keeps_the_needs_you(world, client):
+    client.post(f"/job/{JOB}/answer/4", data={"text": "  "})
+    answers = json.loads((world.folder / "answers.json").read_text(encoding="utf-8"))
+    assert answers["needs_person"] and next(f for f in answers["fields"] if f["n"] == 4)["needs_person"]
+
+
+def test_edit_answer_refusals(world, client):
+    before = (world.folder / "answers.json").read_bytes()
+    client.post(f"/job/{JOB}/answer/2", data={"text": "other.pdf"})
+    assert "cannot be edited" in client.get(f"/job/{JOB}").text
+    client.post(f"/job/{JOB}/answer/99", data={"text": "x"})
+    assert "no form field 99" in client.get(f"/job/{JOB}").text
+    client.post(f"/job/{JOB}/answer/1", data={"text": "x" * 20001})
+    assert "longer than" in client.get(f"/job/{JOB}").text
+    assert (world.folder / "answers.json").read_bytes() == before
+
+
+def test_edit_answer_only_while_waiting_for_review_1(world, client):
+    conn = db.connect(world.db_path)
+    with conn:
+        conn.execute("UPDATE applications SET stage = 'pdf approved' WHERE id = ?", (JOB,))
+    conn.close()
+    client.post(f"/job/{JOB}/answer/1", data={"text": "changed"})
+    assert "only while the job waits for Review 1" in client.get(f"/job/{JOB}").text
+    assert json.loads((world.folder / "answers.json").read_text(encoding="utf-8"))["fields"][0]["answer"] == "Jane Doe"
+
+
+def test_edited_text_is_escaped_in_the_page(world, client):
+    client.post(f"/job/{JOB}/answer/1", data={"text": "<b>bold</b> & more"})
+    html = client.get(f"/job/{JOB}").text
+    assert "<b>bold</b>" not in html and "&lt;b&gt;bold&lt;/b&gt; &amp; more" in html
+
+
+# --- access -------------------------------------------------------------------------------------------
+
+def test_token_is_asked_for_and_the_address_bar_is_cleaned(world):
+    client, _ = make_client(world, token=TOKEN)
+    r = client.get("/", headers={"accept": "text/html"})
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+    assert client.get("/").status_code == 401
+    assert client.get(f"/job/{JOB}/f/preview-page").status_code == 401
+    assert client.post(f"/job/{JOB}/skip").status_code == 401
+    assert client.get("/", params={"token": "wrong"}).status_code == 401
+    r = client.get("/", params={"token": TOKEN})
+    assert r.status_code == 303 and r.headers["location"] == "/" and auth.COOKIE in r.headers["set-cookie"]
+    assert "HttpOnly" in r.headers["set-cookie"] and "samesite=lax" in r.headers["set-cookie"].lower()
+    assert client.get("/").status_code == 200  # the cookie is kept
+    assert client.post(f"/job/{JOB}/skip").status_code == 303
+
+
+def test_login_form(world):
+    client, _ = make_client(world, token=TOKEN)
+    assert "Access token" in client.get("/login").text
+    bad = client.post("/login", data={"token": "nope"})
+    assert bad.status_code == 401 and "not accepted" in bad.text
+    good = client.post("/login", data={"token": TOKEN})
+    assert good.status_code == 303 and client.get("/").status_code == 200
+
+
+def test_login_page_is_not_offered_without_a_token(client):
+    assert client.get("/login").status_code == 303
+
+
+def test_manifest_and_icons(world):
+    client, _ = make_client(world, token=TOKEN)
+    assert client.get("/manifest.webmanifest").status_code == 401
+    r = client.get("/manifest.webmanifest", params={"token": TOKEN})
+    body = r.json()
+    assert r.status_code == 200 and body["display"] == "standalone" and body["start_url"] == f"/?token={TOKEN}"
+    assert {i["sizes"] for i in body["icons"]} == {"192x192", "512x512"}
+    client.get("/", params={"token": TOKEN})
+    assert f"manifest.webmanifest?token={TOKEN}" in client.get("/").text
+    icon = client.get("/icon/192.png")  # icons are public: iOS fetches them without the cookie
+    fresh = make_client(world, token=TOKEN)[0]
+    assert fresh.get("/icon/192.png").status_code == 200 and fresh.get("/apple-touch-icon.png").status_code == 200
+    assert icon.headers["content-type"] == "image/png" and fresh.get("/icon/77.png").status_code == 404
+
+
+def test_manifest_without_token_starts_at_the_root(client):
+    assert client.get("/manifest.webmanifest").json()["start_url"] == "/"
+    assert "?token=" not in client.get("/").text
+
+
+def test_icons_are_valid_pngs():
+    for size in icons.SIZES:
+        png = icons.render(size)
+        assert png.startswith(b"\x89PNG\r\n\x1a\n")
+        width, height = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+        assert (width, height) == (size, size)
+        idat = png.index(b"IDAT")
+        length = int.from_bytes(png[idat - 4:idat], "big")
+        raw = zlib.decompress(png[idat + 4: idat + 4 + length])
+        assert len(raw) == size * (size * 3 + 1)
+        assert raw[1:4] == bytes(icons.BACKGROUND)  # the corner is the background colour
+
+
+def test_a_post_from_another_site_is_refused(world, client):
+    r = client.post(f"/job/{JOB}/skip", headers={"origin": "http://evil.example"})
+    assert r.status_code == 403
+    r = client.post(f"/job/{JOB}/skip", headers={"sec-fetch-site": "cross-site"})
+    assert r.status_code == 403
+    assert sql(world, "SELECT stage FROM applications WHERE id = ?", JOB)[0][0] == "proposal sent"
+    assert client.post(f"/job/{JOB}/skip", headers={"origin": "http://testserver"}).status_code == 303
+
+
+def test_a_foreign_host_header_is_refused(world):
+    client, _ = make_client(world, hosts=("192.168.1.20", "localhost"))
+    assert client.get("/", headers={"host": "evil.example"}).status_code == 400
+    assert client.get("/", headers={"host": "192.168.1.20:8765"}).status_code == 200
+
+
+def test_token_file_is_made_once(tmp_path):
+    first = auth.load_or_create_token(tmp_path)
+    assert len(first) >= 43 and (tmp_path / auth.TOKEN_FILE).read_text(encoding="utf-8").strip() == first
+    assert auth.load_or_create_token(tmp_path) == first
+    (tmp_path / auth.TOKEN_FILE).write_text("short", encoding="utf-8")
+    assert auth.load_or_create_token(tmp_path) != "short"
+
+
+def test_bind_address_rules():
+    for ok in ("127.0.0.1", "192.168.1.20", "10.0.0.5", "172.16.3.4", "100.101.102.103"):
+        auth.check_bind_address(ok)
+    for bad in ("0.0.0.0", "8.8.8.8", "example.com", "203.0.113.5"):
+        with pytest.raises(auth.AccessError):
+            auth.check_bind_address(bad)
+    assert auth.is_loopback("127.0.0.1") and not auth.is_loopback("192.168.1.20")
+    assert auth.token_matches("a", None) and not auth.token_matches(None, "a") and auth.token_matches("a", "a")
+
+
+# --- serve ---------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def served(world, monkeypatch):
+    monkeypatch.setenv("JOB_AGENT_DATA", str(world.db_path.parent))
+    monkeypatch.setenv("JOB_AGENT_SEARCH_ROOT", str(world.root))
+    runs = []
+    import uvicorn
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: runs.append({"app": app, **kw}))
+    return runs
+
+
+def test_serve_defaults_to_loopback_without_a_token(served, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["serve"])
+    assert e.value.code == 0
+    assert served[0]["host"] == "127.0.0.1" and served[0]["port"] == 8765 and served[0]["access_log"] is False
+    assert "token" not in capsys.readouterr().out
+
+
+def test_serve_lan_needs_and_prints_a_token(served, world, capsys, monkeypatch):
+    monkeypatch.setattr(auth, "lan_address", lambda: "192.168.1.20")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["serve", "--lan", "--port", "9000"])
+    assert e.value.code == 0
+    out = capsys.readouterr().out
+    token = (world.db_path.parent / auth.TOKEN_FILE).read_text(encoding="utf-8").strip()
+    assert served[0]["host"] == "192.168.1.20" and served[0]["port"] == 9000
+    assert f"http://192.168.1.20:9000/?token={token}" in out
+    client = TestClient(served[0]["app"], base_url="http://192.168.1.20:9000", follow_redirects=False)
+    assert client.get("/").status_code == 401  # the app that was started wants the token
+    assert client.get("/", params={"token": token}).status_code == 303
+
+
+def test_serve_refuses_a_public_or_open_address(served, capsys):
+    for args in (["--host", "0.0.0.0"], ["--host", "8.8.8.8"], ["--lan", "--host", "192.168.1.2"]):
+        with pytest.raises(SystemExit) as e:
+            cli.main(["serve", *args])
+        assert e.value.code == 1
+    assert served == [] and "serve: ERROR" in capsys.readouterr().out
+
+
+def test_serve_without_a_workspace_is_an_error(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("JOB_AGENT_DATA", str(tmp_path))
+    monkeypatch.delenv("JOB_AGENT_SEARCH_ROOT", raising=False)
+    monkeypatch.setenv("JOB_AGENT_CONFIG", str(tmp_path / "none.toml"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["serve"])
+    assert e.value.code == 1 and "No job search folder" in capsys.readouterr().out
+
+
+def test_the_dashboard_module_has_no_browser_or_submit_code():
+    source = "".join(p.read_text(encoding="utf-8") for p in Path(serve.__file__).parent.glob("*.py"))
+    for word in ("playwright", "selenium", "subprocess", "webbrowser"):
+        assert word not in source
+    assert "submit" not in "".join(p.read_text(encoding="utf-8") for p in (Path(serve.__file__).parent / "templates").glob("*.html")).replace('type="submit"', "")
+
+
+# --- with the real approve code ------------------------------------------------------------------------
+
+@pytest.fixture
+def real_world(tmp_path, root, ps):
+    """A package made by the real `prepare` (stub brain, fake PowerShell) of the review tests."""
+    import test_review as t
+    from job_agent.brain import StubBrain
+
+    db_path = tmp_path / "data" / "job-agent.sqlite3"
+    conn = db.connect(db_path)
+    brain = StubBrain(replies=[t.FIT_REPLY, t.propose_reply(t.change(), t.SKILLS), t.draft_reply()])
+    review.run_prepare(conn, root, t.APP_ID, brain, t.PROFILE, now=t.NOW, runner=ps, form_runner=lambda r, u, b: (0, t.FORM))
+    conn.close()
+    return SimpleNamespace(root=root, ps=ps, db_path=db_path, app_id=t.APP_ID, folder=root / "applications" / "jobs" / t.APP_ID)
+
+
+def test_the_real_package_shows_and_approves(real_world):
+    w = real_world
+    dash = Dashboard(root=w.root, db_path=w.db_path, runner=w.ps)
+    client = TestClient(create_app(dash, allowed_hosts=["testserver"]), follow_redirects=False)
+    html = client.get(f"/job/{w.app_id}").text
+    assert "Example Co" in html and "Mobile Engineer" in html and 'name="change"' in html
+    assert client.post(f"/job/{w.app_id}/approve", data={"action": "all"}).status_code == 303
+    assert ("build-application.ps1", ["-Id", w.app_id]) in w.ps.calls
+    assert "Approved. The final PDF is built." in client.get(f"/job/{w.app_id}").text
+    assert sql_stage(w) == "pdf approved"
+    assert (w.folder / "answers.txt").is_file()
+    assert "pdf approved" in client.get("/").text
+
+
+def sql_stage(w):
+    conn = db.connect(w.db_path)
+    try:
+        return conn.execute("SELECT stage FROM applications WHERE id = ?", (w.app_id,)).fetchone()[0]
+    finally:
+        conn.close()

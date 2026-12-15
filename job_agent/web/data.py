@@ -1,0 +1,230 @@
+"""What the dashboard reads and changes: the queue (database), the Review 1 package of a job, two small actions.
+
+Reading never touches a file. The actions that change data are `edit_answer` (a form answer draft, before
+approval) and `skip_job`; approving is done by `review.run_approve`, the code of `job-agent approve`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from .. import review
+from ..db import STAGES, add_event
+from ..fit import JOB_ID
+from ..tracker import HEADER
+
+REVIEW_STAGE = review.REVIEW_STAGE
+SKIP_STAGE = "closed"  # the stage list has no "skipped": `closed` plus the result below is the closest
+SKIP_RESULT = "skipped by you"
+SKIPPABLE = ("intake", "analysis", "proposal sent", "proposal approved", "pdf sent", "pdf approved")
+MAX_ANSWER = 20000
+
+
+class DataError(Exception):
+    """A refused action, with a message for the person."""
+
+
+def valid_id(app_id: str) -> bool:
+    return bool(JOB_ID.fullmatch(app_id))
+
+
+def job_folder(jobs_dir: Path, app_id: str) -> Path:
+    if not valid_id(app_id):
+        raise DataError("Not a job id.")
+    folder = Path(jobs_dir) / app_id
+    if not folder.is_dir():
+        raise DataError("No such job folder.")
+    return folder
+
+
+# --- the queue ------------------------------------------------------------------------------
+
+def list_jobs(conn: sqlite3.Connection, jobs_dir: Path) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT a.id, a.stage, a.fit, a.variant, a.result, a.updated_at, "
+        "COALESCE(p.company, '') AS company, COALESCE(p.title, '') AS title, COALESCE(p.location, '') AS location "
+        "FROM applications a LEFT JOIN postings p ON p.id = a.posting_id ORDER BY a.updated_at DESC, a.id"
+    ).fetchall()
+    jobs = []
+    for r in rows:
+        has_package = (Path(jobs_dir) / r["id"] / "review1.json").is_file()
+        job = dict(r)
+        job["has_package"] = has_package
+        job["needs_review"] = has_package and r["stage"] == REVIEW_STAGE
+        job["skipped"] = r["stage"] == SKIP_STAGE and r["result"] == SKIP_RESULT
+        jobs.append(job)
+    jobs.sort(key=lambda j: not j["needs_review"])  # stable: newest first inside each group
+    return jobs
+
+
+def queue_counts(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per stage that has jobs, in the order of the workflow."""
+    counts = {s: 0 for s in STAGES}
+    for j in jobs:
+        counts[j["stage"]] = counts.get(j["stage"], 0) + 1
+    return [{"stage": s, "count": n} for s, n in counts.items() if n]
+
+
+# --- the card ---------------------------------------------------------------------------------
+
+def _load(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def safe_link(url: str) -> str:
+    """Only web links become links: the text of a posting is not trusted."""
+    return url if re.match(r"(?i)https?://[^\s<>\"']+$", url or "") else ""
+
+
+def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str) -> dict[str, Any] | None:
+    """The Review 1 package with the live stage of the job, or None when the job has no package yet."""
+    folder = job_folder(jobs_dir, app_id)
+    row = conn.execute(
+        "SELECT a.stage, a.result, a.pdf_approved_on, COALESCE(p.company, '') AS company, "
+        "COALESCE(p.title, '') AS title FROM applications a LEFT JOIN postings p ON p.id = a.posting_id "
+        "WHERE a.id = ?", (app_id,)).fetchone()
+    if row is None:
+        raise DataError("The job is not in the database.")
+    card = _load(folder / "review1.json")
+    card["live_stage"] = row["stage"]
+    card["pdf_approved_on"] = row["pdf_approved_on"]
+    card["skipped"] = row["stage"] == SKIP_STAGE and row["result"] == SKIP_RESULT
+    card["company"] = card.get("company") or row["company"]
+    card["title"] = card.get("title") or row["title"]
+    card["has_package"] = bool(card.get("job"))
+    card["link"] = safe_link(str(card.get("link", "")))
+    card["open"] = card["has_package"] and row["stage"] == REVIEW_STAGE and card.get("eligible") is not False
+    build = card.get("build") if isinstance(card.get("build"), dict) else None
+    card["build"] = build
+    adds = set(build.get("changes_that_add_lines", [])) if build else set()
+    for c in card.get("changes", []):
+        c["adds_line"] = c.get("n") in adds
+    proposal = _load(folder / "proposal.json")
+    card["approved_changes"] = proposal.get("approved_changes") if proposal.get("approved") else None
+    card["skipped_changes"] = proposal.get("skipped_changes", []) if proposal.get("approved") else []
+    card["approved_on"] = proposal.get("approved_on", "")
+    for a in card.get("answers", []):
+        a["editable"] = card["open"] and a.get("kind") != "file" and not str(a.get("answer", "")).startswith(
+            review.FILE_ANSWER)
+    card["files"] = {
+        "preview_page": newest(folder / review.PREVIEW, "page-*.png") is not None,
+        "preview_pdf": newest(folder / review.PREVIEW, "*.pdf") is not None,
+        "final_page": newest(folder, "page-*.png") is not None,
+        "final_pdf": newest(folder, "*.pdf") is not None,
+    }
+    return card
+
+
+def newest(folder: Path, pattern: str) -> Path | None:
+    """The newest file of a pattern in a folder (a picture or a PDF of a build); None if there is none."""
+    try:
+        found = [p for p in Path(folder).glob(pattern) if p.is_file()]
+    except OSError:
+        return None
+    return max(found, key=lambda p: p.stat().st_mtime) if found else None
+
+
+FILE_KINDS = {
+    "preview-page": (review.PREVIEW, "page-*.png", "image/png"),
+    "preview-pdf": (review.PREVIEW, "*.pdf", "application/pdf"),
+    "final-page": ("", "page-*.png", "image/png"),
+    "final-pdf": ("", "*.pdf", "application/pdf"),
+}
+
+
+def job_file(jobs_dir: Path, app_id: str, kind: str) -> tuple[Path, str] | None:
+    """A build picture or PDF of a job. Only these four kinds are served, found by pattern in the job folder."""
+    if kind not in FILE_KINDS:
+        return None
+    sub, pattern, media = FILE_KINDS[kind]
+    folder = job_folder(jobs_dir, app_id)
+    found = newest(folder / sub if sub else folder, pattern)
+    return (found, media) if found else None
+
+
+# --- actions that change a file --------------------------------------------------------------
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes((json.dumps(data, indent=2, ensure_ascii=True) + "\n").encode("utf-8"))
+    os.replace(tmp, path)
+
+
+def _clean_text(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "").strip()
+    if len(text) > MAX_ANSWER:
+        raise DataError(f"The answer is longer than {MAX_ANSWER} characters.")
+    return text
+
+
+def edit_answer(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, n: int, text: str) -> None:
+    """Replace the draft of form field `n` in answers.json and review1.json (before approval only).
+
+    A text he writes ends the "needs you" entry of the field. The flags stay: they were raised on the draft.
+    """
+    folder = job_folder(jobs_dir, app_id)
+    row = conn.execute("SELECT stage FROM applications WHERE id = ?", (app_id,)).fetchone()
+    if row is None or row["stage"] != REVIEW_STAGE:
+        raise DataError("Answers can be edited only while the job waits for Review 1.")
+    answers_path, review_path = folder / "answers.json", folder / "review1.json"
+    answers, package = _load(answers_path), _load(review_path)
+    if not answers.get("fields") or not package.get("answers"):
+        raise DataError("The job has no form answers.")
+    if answers.get("approved") is True:
+        raise DataError("The answers are approved already.")
+    text = _clean_text(text)
+
+    def change(rows: list[dict[str, Any]]) -> bool:
+        for f in rows:
+            if f.get("n") == n:
+                if f.get("kind") == "file" or str(f.get("answer", "")).startswith(review.FILE_ANSWER):
+                    raise DataError("The resume file is not a text: it cannot be edited here.")
+                f["answer"] = text
+                f["edited_by_you"] = True
+                if text:
+                    f["needs_person"] = ""
+                return True
+        return False
+
+    if not change(answers["fields"]) or not change(package["answers"]):
+        raise DataError(f"There is no form field {n}.")
+    if text:
+        for doc in (answers, package):
+            doc["needs_person"] = [x for x in doc.get("needs_person", []) if x.get("n") != n]
+    _write_json_atomic(answers_path, answers)
+    _write_json_atomic(review_path, package)
+    with conn:
+        add_event(conn, app_id, "answer edited", f"field {n}")  # the text itself stays out of the event log
+
+
+def skip_job(conn: sqlite3.Connection, root: Path, jobs_dir: Path, app_id: str) -> list[str]:
+    """Close a job that he does not want: stage `closed`, result "skipped by you". Returns notes."""
+    job_folder(jobs_dir, app_id)
+    row = conn.execute("SELECT stage FROM applications WHERE id = ?", (app_id,)).fetchone()
+    if row is None:
+        raise DataError("The job is not in the database.")
+    if row["stage"] not in SKIPPABLE:
+        raise DataError(f"A job at stage '{row['stage']}' cannot be skipped.")
+    with conn:
+        conn.execute(
+            "UPDATE applications SET stage = ?, result = ?, next_action = '', "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now') WHERE id = ?", (SKIP_STAGE, SKIP_RESULT, app_id))
+        add_event(conn, app_id, "skipped", f"from stage {row['stage']}")
+    tracker_csv = Path(jobs_dir).parent / "tracker.csv"
+    notes: list[str] = []
+    if tracker_csv.is_file():
+        notes = review._update_tracker(tracker_csv, app_id, {"Stage": SKIP_STAGE, "Result": SKIP_RESULT,
+                                                              "Next action": ""})
+    return notes
+
+
+assert {"Stage", "Result", "Next action"} <= set(HEADER)

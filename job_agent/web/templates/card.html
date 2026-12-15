@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% block title %}{{ c.company or 'Job' }}: Review 1{% endblock %}
+{% block top %}<a class="back" href="/">Queue</a>{% endblock %}
+{% block body %}
+{% if flash %}
+<div class="flash {{ flash.kind }}" role="status">
+  <strong>{{ flash.text }}</strong>
+  {% for line in flash.lines %}{% if line %}<div>{{ line }}</div>{% endif %}{% endfor %}
+</div>
+{% endif %}
+
+<section class="panel head">
+  <h1>{{ c.company or app_id }}</h1>
+  <div class="title">{{ c.title }}</div>
+  {% if c.location %}<div class="muted">{{ c.location }}</div>{% endif %}
+  <div class="meta">
+    <span class="pill stage">{{ 'skipped' if c.skipped else c.live_stage }}</span>
+    {% if c.fit %}<span class="pill fit-{{ c.fit }}">fit {{ c.fit }}</span>{% endif %}
+    {% if c.variant %}<span class="pill">{{ c.variant }} resume</span>{% endif %}
+  </div>
+  {% if c.link %}<a class="btn" href="{{ c.link }}" target="_blank" rel="noopener noreferrer">Open the posting</a>{% endif %}
+</section>
+
+{% if not c.has_package %}
+<section class="panel"><p>This job has no Review 1 package yet. The agent makes it with <code>job-agent prepare</code>.</p></section>
+{% else %}
+
+{% if c.eligible is false %}
+<div class="flash error"><strong>Not eligible.</strong> {{ c.eligibility_reason }}</div>
+{% endif %}
+
+{% if c.live_stage != 'proposal sent' %}
+<div class="flash {{ 'ok' if c.live_stage == 'pdf approved' else 'info' }}">
+  <strong>{{ 'Skipped by you.' if c.skipped else 'This job is at stage ' ~ c.live_stage ~ '.' }}</strong>
+  {% if c.approved_changes is not none %}
+  <div>Approved {{ c.approved_on }}: changes {{ c.approved_changes|join(', ') or 'none' }}; skipped {{ c.skipped_changes|join(', ') or 'none' }}.</div>
+  {% endif %}
+  {% if c.files.final_pdf or c.files.final_page %}
+  <div class="links">
+    {% if c.files.final_pdf %}<a class="btn" href="/job/{{ app_id }}/f/final-pdf">Final PDF</a>{% endif %}
+    {% if c.files.final_page %}<a class="btn" href="/job/{{ app_id }}/f/final-page">Final page picture</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if c.needs_person %}
+<section class="panel need">
+  <h2>Needs you ({{ c.needs_person|length }})</h2>
+  <ul>
+  {% for x in c.needs_person %}
+    <li>{% if x.n %}<a href="#answer-{{ x.n }}">{{ x.field }}</a>{% else %}{{ x.field }}{% endif %}: {{ x.reason }}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2>Why</h2>
+  <dl>
+    <dt>Fit</dt><dd>{{ c.fit_reason or 'not stated' }}</dd>
+    <dt>Eligibility</dt><dd>{{ 'Eligible. ' if c.eligible else '' }}{{ c.eligibility_reason }}</dd>
+    <dt>Resume</dt><dd>{{ c.variant_reason or c.variant }}</dd>
+  </dl>
+</section>
+
+<section class="panel" id="preview">
+  <h2>Resume preview</h2>
+  {% if not c.build %}
+    <p class="muted">No preview was built.</p>
+  {% elif c.build.ready %}
+    <p class="ok-text"><strong>READY.</strong> Pages {{ c.build.pages }}; free space {{ c.build.free_pt }} pt;
+      {{ c.build.checks_pass }} checks pass, {{ c.build.checks_fail }} fail; {{ c.build.first_job_points }} points in the first job.</p>
+  {% else %}
+    <p class="err-text"><strong>NOT READY.</strong></p>
+    <ul>{% for p in c.build.problems %}<li>{{ p }}</li>{% endfor %}</ul>
+    {% if c.build.explanation %}<p>{{ c.build.explanation }}</p>{% endif %}
+    <p class="muted">No change was cut. Decide which text goes out or gets shorter.</p>
+  {% endif %}
+  {% if c.files.preview_page %}
+  <a href="/job/{{ app_id }}/f/preview-page"><img class="page" src="/job/{{ app_id }}/f/preview-page" alt="Picture of the resume page with all proposed changes" width="850"></a>
+  {% endif %}
+  {% if c.files.preview_pdf %}<a class="btn" href="/job/{{ app_id }}/f/preview-pdf">Open the preview PDF</a>{% endif %}
+</section>
+
+<section class="panel" id="changes">
+  <h2>Changes ({{ c.changes|length }})</h2>
+  {% if not c.changes %}<p class="muted">No change is proposed.</p>{% endif %}
+  {% if c.open and c.changes %}
+  <div class="tools"><button type="button" class="link" data-check="all">Tick all</button> <button type="button" class="link" data-check="none">Untick all</button></div>
+  {% endif %}
+  {% for ch in c.changes %}
+  <article class="change">
+    <div class="change-head">
+      {% if c.open %}
+      <label class="tick"><input type="checkbox" name="change" value="{{ ch.n }}" form="approve" checked><span>Change {{ ch.n }}</span></label>
+      {% else %}
+      <strong>Change {{ ch.n }}</strong>
+      {% if c.approved_changes is not none %}<span class="pill {{ 'fit-high' if ch.n in c.approved_changes else 'dim' }}">{{ 'approved' if ch.n in c.approved_changes else 'skipped' }}</span>{% endif %}
+      {% endif %}
+      <span class="muted">{{ ch.where }}</span>
+    </div>
+    {% if ch.kind == 'move' %}
+      <div class="text now"><span class="label">Move to position {{ ch.position }}</span>{{ ch.now }}</div>
+    {% else %}
+      <div class="text now"><span class="label">Now</span>{{ ch.now }}</div>
+      <div class="text new"><span class="label">New</span>{{ ch.new }}</div>
+    {% endif %}
+    {% if ch.keyword %}<div class="line"><span class="label">Serves</span> {{ ch.keyword }}</div>{% endif %}
+    {% if ch.why %}<div class="line"><span class="label">Why</span> {{ ch.why }}</div>{% endif %}
+    <div class="line"><span class="label">Sources</span>
+      {% for s in ch.sources %}<span class="pill src">{{ s }}</span>{% else %}<span class="pill warn">none</span>{% endfor %}
+    </div>
+    {% for f in ch.flags %}<div class="flag">CHECK: {{ f }}</div>{% endfor %}
+    {% if ch.adds_line %}<div class="flag">ADDS A LINE: this change makes the page too long.</div>{% endif %}
+  </article>
+  {% endfor %}
+  {% if c.rejected %}
+  <details><summary>Rejected by the checks ({{ c.rejected|length }})</summary>
+    <ul>{% for r in c.rejected %}<li>{{ r.where or r.kind }}: {{ r.rejected|join('; ') }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+</section>
+
+{% if c.gaps or c.question %}
+<section class="panel">
+  <h2>Gaps</h2>
+  {% if c.gaps %}<ul>{% for g in c.gaps %}<li>{{ g }}</li>{% endfor %}</ul>{% else %}<p class="muted">None.</p>{% endif %}
+  {% if c.question %}<p class="question"><strong>Question for you:</strong> {{ c.question }}</p>{% endif %}
+</section>
+{% endif %}
+
+<section class="panel" id="answers">
+  <h2>Form answers ({{ c.answers|length }})</h2>
+  {% if c.form_todo %}<p class="flag">The form could not be read: {{ c.form_todo }}</p>{% endif %}
+  {% if c.form_page %}<p class="muted">Form page: <a href="{{ c.form_page if c.form_page.startswith(('https://', 'http://')) else '#' }}" target="_blank" rel="noopener noreferrer">open</a></p>{% endif %}
+  {% for a in c.answers %}
+  <article class="answer" id="answer-{{ a.n }}">
+    <div class="q">{{ a.n }}. {{ a.field }}
+      <span class="muted">{{ a.kind }}{{ ', required' if a.required }}</span></div>
+    {% if a.kind == 'file' %}
+      <div class="text file">The resume PDF of this application{{ ' (final)' if c.live_stage == 'pdf approved' else ' (preview, see above)' }}.</div>
+    {% else %}
+      <div class="text {{ 'empty' if not a.answer }}">{{ a.answer or '(no answer)' }}</div>
+    {% endif %}
+    <div class="line"><span class="label">Source</span> <span class="pill">{{ a.source }}</span>
+      {% for s in a.source_ids %}<span class="pill src">{{ s }}</span>{% endfor %}
+      {% if a.edited_by_you %}<span class="pill review">edited by you</span>{% endif %}</div>
+    {% for f in a.flags %}<div class="flag {{ 'confirm' if f.startswith('CONFIRM') else '' }}">{{ f }}</div>{% endfor %}
+    {% if a.needs_person %}<div class="flag need">NEEDS YOU: {{ a.needs_person }}</div>{% endif %}
+    {% if a.editable %}
+    <details class="edit"><summary>Edit this answer</summary>
+      <form method="post" action="/job/{{ app_id }}/answer/{{ a.n }}" class="stack">
+        <textarea name="text" rows="7" maxlength="20000" aria-label="Answer {{ a.n }}">{{ a.answer }}</textarea>
+        <button class="btn" type="submit">Save my text</button>
+      </form>
+    </details>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="muted">No form answers.</p>
+  {% endfor %}
+</section>
+
+{% if c.steps %}
+<details class="panel"><summary>How this package was made</summary>
+  <ul>{% for s in c.steps %}<li>{{ s }}</li>{% endfor %}</ul>
+  <p class="muted">Made {{ c.made_on }}.</p>
+</details>
+{% endif %}
+
+{% if c.live_stage in ('intake', 'analysis', 'proposal sent', 'proposal approved', 'pdf sent', 'pdf approved') %}
+<details class="panel skip"><summary>Skip this job</summary>
+  <p>The job is closed and leaves the queue. Nothing is sent anywhere.</p>
+  <form method="post" action="/job/{{ app_id }}/skip" data-confirm="Skip this job?">
+    <button class="btn danger" type="submit">Skip the job</button>
+  </form>
+</details>
+{% endif %}
+
+{% if c.open %}
+<form id="approve" method="post" action="/job/{{ app_id }}/approve" data-busy="Building the PDF. This takes up to a minute."></form>
+<div class="bar">
+  <button class="btn primary" type="submit" form="approve" name="action" value="all">Approve all{{ ' (' ~ c.changes|length ~ ')' if c.changes }}</button>
+  {% if c.changes %}<button class="btn" type="submit" form="approve" name="action" value="selected" id="approve-selected">Approve ticked</button>{% endif %}
+</div>
+{% if c.changes %}
+<details class="panel"><summary>More</summary>
+  <p>Approve the resume without any of the changes:</p>
+  <button class="btn" type="submit" form="approve" name="action" value="none">Approve, no changes</button>
+</details>
+{% endif %}
+<div class="bar-space"></div>
+{% endif %}
+
+{% endif %}
+{% endblock %}
