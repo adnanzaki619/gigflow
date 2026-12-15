@@ -170,3 +170,51 @@ def test_job_search_root_setting(tmp_path):
     assert load_settings(env={}, config_file=cfg).job_search_root == root.resolve()
     # Temporary data from the environment never picks up the workspace named in the file.
     assert load_settings(env={"JOB_AGENT_DATA": str(data)}, config_file=cfg).job_search_root is None
+
+
+PAGE = """<html><head><title>Job</title><style>p {color: red}</style></head><body>
+<nav><ul><li>Home link</li></ul></nav>
+<script>var hidden = "<p>no</p>";</script>
+<h1>QA Engineer</h1>
+<h2>What you
+    will do</h2>
+<ul><li><p>Test the <b>mobile</b> app</p></li><li></li><li>Write reports</li></ul>
+<p>%s</p>
+</body></html>"""
+LONG = "We build tools for made-up teams. " * 20
+
+
+def test_html_to_text_keeps_headings_and_lists():
+    text = intake.html_to_text(PAGE % "End.")
+    assert "### QA Engineer" in text and "### What you will do" in text
+    assert "- Test the mobile app\n" in text and "- Write reports" in text
+    assert "Home link" not in text and "hidden" not in text and "color" not in text
+    assert "\n-\n" not in text
+
+
+def test_other_site_takes_the_text_of_the_saved_page(conn, root, tools, web, monkeypatch):
+    def archive_with_text(cmd, **kwargs):
+        done = tools(cmd, **kwargs)
+        for page in root.glob("applications/jobs/*/archive/post-page-1.html"):
+            page.write_text(PAGE % LONG, encoding="utf-8")
+        return done
+
+    monkeypatch.setattr(intake.subprocess, "run", archive_with_text)
+    result = intake.intake(conn, root, "https://careers.example.com/jobs/7", company="Example", title="QA", day=DAY)
+    text = (result.folder / "posting.md").read_text(encoding="utf-8")
+    assert result.has_text and "- Write reports" in text and intake.TODO_TEXT not in text
+    assert any("saved page" in m for m in result.messages)
+
+
+def test_saved_text_replaces_an_earlier_todo_line(root):
+    posting = root / "posting.md"
+    posting.write_text(f"# Job post\n\n{intake.TODO_TEXT}\n", encoding="utf-8")
+    intake._write_text(posting, "The text.")
+    assert "The text." in posting.read_text(encoding="utf-8")
+    assert intake.TODO_TEXT not in posting.read_text(encoding="utf-8")
+
+
+def test_nearly_empty_saved_page_counts_as_no_text(tmp_path):
+    (tmp_path / "archive").mkdir()
+    (tmp_path / "archive" / "post-page-1.html").write_text("<div id=app></div><p>Loading</p>", encoding="utf-8")
+    assert intake.saved_page_text(tmp_path) == ""

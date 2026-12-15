@@ -25,9 +25,10 @@ from .db import add_event
 
 VARIANTS = ("android", "software", "ai")
 PLACEHOLDER = "(put the complete text of the post here)"
-TODO_TEXT = "TODO (M2c): take the text of the post from the saved page in archive\\ and put it here."
+TODO_TEXT = "TODO: take the text of the post from the saved page in archive\\ and put it here."
 ID_LIMIT = 81  # the limit of new-application.ps1
 USER_AGENT = "job-agent/0.1"
+MIN_PAGE_TEXT = 400  # characters; less than this is not the text of a post
 
 
 class IntakeError(Exception):
@@ -40,7 +41,7 @@ class Posting:
     company: str = ""
     title: str = ""
     location: str = ""
-    text: str = ""  # empty when the site has no public API
+    text: str = ""  # empty when the site has no public API; then the saved page is read
 
 
 @dataclass
@@ -64,7 +65,10 @@ def fetch_text(url: str) -> str:
 
 
 class _TextExtractor(HTMLParser):
-    BLOCKS = {"p", "div", "ul", "ol", "br", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section"}
+    BLOCKS = {"p", "div", "ul", "ol", "br", "tr", "table", "section", "article", "main", "header", "footer",
+              "aside", "form", "dl", "dt", "dd", "blockquote"}
+    HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+    SKIP = {"script", "style", "nav", "noscript", "svg", "template", "title"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -72,30 +76,54 @@ class _TextExtractor(HTMLParser):
         self._skip = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style"):
+        if tag in self.SKIP:
             self._skip += 1
+        elif self._skip:
+            return
         elif tag == "li":
             self.parts.append("\n- ")
+        elif tag in self.HEADINGS:
+            self.parts.append("\n\n### ")
         elif tag in self.BLOCKS:
             self.parts.append("\n")
+        elif tag in ("td", "th"):
+            self.parts.append(" ")
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style"):
+        if tag in self.SKIP:
             self._skip = max(0, self._skip - 1)
-        elif tag in self.BLOCKS:
+        elif not self._skip and (tag in self.BLOCKS or tag in self.HEADINGS):
             self.parts.append("\n")
 
     def handle_data(self, data):
         if not self._skip:
-            self.parts.append(data)
+            # Line breaks in the source are only spaces; the tags make the lines.
+            self.parts.append(re.sub(r"\s+", " ", data))
 
 
 def html_to_text(markup: str) -> str:
+    """Plain text of a page: scripts, styles and navigation dropped, headings and lists kept."""
     parser = _TextExtractor()
-    parser.feed(markup)
+    parser.feed(_list_items_on_one_line(markup))
     parser.close()
     lines = [" ".join(line.split()) for line in "".join(parser.parts).split("\n")]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    text = "\n".join(line for line in lines if line not in ("-", "###"))
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _list_items_on_one_line(markup: str) -> str:
+    """`<li><p>text` would give a lone dash; drop the paragraph tag that opens a list item."""
+    return re.sub(r"(<li\b[^>]*>)\s*<(?:p|div)\b[^>]*>", r"\1", markup, flags=re.I)
+
+
+def saved_page_text(folder: Path) -> str:
+    """Text of the newest saved page of a job folder, or "" if it holds no real text."""
+    pages = sorted((folder / "archive").glob("post-page-*.html"))
+    if not pages:
+        return ""
+    text = html_to_text(pages[-1].read_text(encoding="utf-8-sig", errors="replace"))
+    # A page that is drawn by scripts leaves only a few words.
+    return text if len(text) >= MIN_PAGE_TEXT else ""
 
 
 def _org_name(slug: str) -> str:
@@ -217,10 +245,13 @@ def run_tool(script: Path, **params: str) -> str:
 
 
 def _write_text(posting_md: Path, text: str) -> None:
-    """Put the text into the placeholder; a text that is there already stays."""
+    """Put the text into the placeholder or over the TODO line; a real text stays."""
     content = posting_md.read_bytes().decode("utf-8-sig", errors="replace")
-    if PLACEHOLDER in content:
-        posting_md.write_bytes(content.replace(PLACEHOLDER, text.replace("\r\n", "\n").replace("\n", "\r\n")).encode("utf-8"))
+    for marker in (PLACEHOLDER, TODO_TEXT):
+        if marker in content:
+            text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+            posting_md.write_bytes(content.replace(marker, text).encode("utf-8"))
+            return
 
 
 def _add_row(conn: sqlite3.Connection, app_id: str, posting: Posting, variant: str, day: date, has_text: bool) -> None:
@@ -290,6 +321,11 @@ def intake(
     if not any((folder / "archive").glob("post-page-*.html")):
         messages.append("The raw page is not in archive\\: save it by hand.")
 
-    _write_text(posting_md, posting.text or TODO_TEXT)
-    _add_row(conn, app_id, posting, variant, day, bool(posting.text))
-    return IntakeResult(app_id, folder, bool(posting.text), messages)
+    text = posting.text
+    if not text:
+        text = saved_page_text(folder)
+        if text:
+            messages.append("Posting text taken from the saved page: check that it is complete.")
+    _write_text(posting_md, text or TODO_TEXT)
+    _add_row(conn, app_id, posting, variant, day, bool(text))
+    return IntakeResult(app_id, folder, bool(text), messages)

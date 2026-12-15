@@ -8,8 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, answers, db, guard, intake, tracker
-from .brain import find_claude_cli
+from . import __version__, answers, db, fit, guard, intake, tracker
+from .brain import BrainError, ClaudeCodeBrain, find_claude_cli
 from .config import REPO_ROOT, ROOT_ENV_VAR, ConfigError, load_settings
 from .profile import load_profile
 
@@ -52,7 +52,30 @@ def cmd_intake(a: argparse.Namespace) -> int:
         return 1
     print(f"{result.application_id}: stage intake")
     print(f"folder: {result.folder}")
-    print(f"posting text: {'saved in posting.md' if result.has_text else 'TODO (M2c), see archive folder'}")
+    print(f"posting text: {'saved in posting.md' if result.has_text else 'TODO, see archive folder'}")
+    for line in result.messages:
+        print(f"note: {line}")
+    return 0
+
+
+def cmd_fit(a: argparse.Namespace) -> int:
+    try:
+        s = load_settings()
+        if s.job_search_root is None:
+            raise ConfigError(f"No job search folder configured. Set {ROOT_ENV_VAR} or job_search_root.")
+        result = fit.run_fit(db.connect(s.db_path), s.job_search_root, a.job_id, ClaudeCodeBrain(),
+                             jobs_dir=a.jobs_dir)
+    except (ConfigError, fit.FitError, BrainError) as e:
+        print(f"fit: ERROR {e}")
+        return 1
+    r = result.report
+    if not r.eligible:
+        print(f"NOT ELIGIBLE: {r.eligibility_reason}")
+    print(f"{a.job_id}: fit {r.fit}, variant {r.variant}, eligible {'yes' if r.eligible else 'no'}")
+    print(f"fit reason: {r.fit_reason}")
+    for gap in r.gaps:
+        print(f"gap: {gap}")
+    print(f"analysis: {result.notes}")
     for line in result.messages:
         print(f"note: {line}")
     return 0
@@ -100,6 +123,10 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--location", default="")
     s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
     s.set_defaults(fn=cmd_intake)
+    s = sub.add_parser("fit", help="check how well a job fits (one model call)")
+    s.add_argument("job_id")
+    s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.set_defaults(fn=cmd_fit)
     s = sub.add_parser("import-tracker", help="import a tracker CSV into the database")
     s.add_argument("csv", type=Path)
     s.set_defaults(fn=cmd_import_tracker)

@@ -38,5 +38,6 @@ a word or phrase (case-insensitive, whole word), or a regular expression after `
 
 - `job-agent doctor`: shows the configuration and whether the `claude` CLI is on PATH.
 - `job-agent intake <url>`: job folder, saved pages, posting text and a database row for one link (no model call).
+- `job-agent fit <job-id>`: one model call that writes eligibility, resume variant, fit and a keyword table into the job's notes.
 - `job-agent import-tracker <csv>` / `job-agent export-tracker <csv>`: tracker CSV round trip.
 - `job-agent seed-answers <answers.txt> --application <id> --approved-on <date>`.
