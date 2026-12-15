@@ -309,6 +309,7 @@ def run_prepare(
     board: str = "",
     use_bank: bool = True,
     form_runner=None,
+    retriever=None,
 ) -> PrepareResult:
     now = now or datetime.now()
     folder = _folder(root, app_id, jobs_dir)
@@ -325,7 +326,7 @@ def run_prepare(
     fit_open = (row0["stage"] if row0 else "") in ("", "intake")
     ran_fit = False
     if fit_open or (redo and all(s in fit.OPEN_STAGES for s in stages)):
-        result = fit.run_fit(conn, root, app_id, brain, jobs_dir=jobs, now=now)
+        result = fit.run_fit(conn, root, app_id, brain, jobs_dir=jobs, now=now, retriever=retriever)
         messages += result.messages
         steps.append("fit: ran")
         ran_fit = True
@@ -338,7 +339,8 @@ def run_prepare(
         steps.append("propose, answers, preview: skipped (not eligible)")
     else:
         if ran_fit or redo or not proposal_json.is_file():
-            messages += propose.run_propose(conn, root, app_id, brain, jobs_dir=jobs, now=now).messages
+            messages += propose.run_propose(conn, root, app_id, brain, jobs_dir=jobs, now=now,
+                                           retriever=retriever).messages
             steps.append("propose: ran")
             ran_propose = True
         else:
@@ -347,7 +349,8 @@ def run_prepare(
         proposal = _read_json(proposal_json)
         if ran_propose or redo or not answers_json.is_file():
             res = formanswers.run_answers(conn, root, app_id, brain, profile, jobs_dir=jobs, now=now,
-                                          use_bank=use_bank, board=board, form_runner=form_runner)
+                                          use_bank=use_bank, board=board, form_runner=form_runner,
+                                          retriever=retriever)
             messages += res.messages
             steps.append(f"answers: ran ({res.model_calls} model calls)")
         else:

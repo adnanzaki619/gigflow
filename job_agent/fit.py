@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from . import rag
 from .brain import Brain
 from .db import add_event
 from .intake import NEXT_PROPOSAL, NEXT_TEXT, PLACEHOLDER, TODO_TEXT, VARIANTS, variant_choice
@@ -25,6 +26,7 @@ FITS = ("high", "medium", "low")
 CLASSES = ("A", "B", "C", "D")
 OPEN_STAGES = ("", "intake", "analysis")  # later stages have approved texts: leave them alone
 MODEL = "sonnet"
+FIT_K = 40  # entries of the kit that the retrieval hands to the fit check
 JOB_ID = re.compile(r"[a-z0-9][a-z0-9-]{4,80}")
 
 PROMPT = """\
@@ -129,7 +131,7 @@ def _section(path: Path, heading: str) -> str:
     return m.group(0).strip()
 
 
-def build_prompt(root: Path, posting_text: str) -> str:
+def build_prompt(root: Path, posting_text: str, retrieved: rag.Retrieved | None = None) -> str:
     kit = root / "applications"
     rules = _section(kit / "WORKFLOW.md", "Step 2")
     # Only eligibility, variant, keywords and fit; the form and company steps come later.
@@ -143,8 +145,8 @@ def build_prompt(root: Path, posting_text: str) -> str:
     return PROMPT.format(
         rules=rules,
         targets=_section(kit / "START-HERE.md", "3."),
-        facts=_read(kit / "FACT-BANK.md").strip(),
-        points=_read(kit / "POINT-LIBRARY.md").strip(),
+        facts=_read(kit / "FACT-BANK.md").strip() if retrieved is None else retrieved.block("fact-bank", rag.NOTE),
+        points=_read(kit / "POINT-LIBRARY.md").strip() if retrieved is None else retrieved.block("point-library", rag.NOTE),
         resumes="\n\n".join(resumes),
         post=re.sub(r"(?i)</\s*job_post", "< /job_post", posting_text.strip()),
     )
@@ -357,6 +359,7 @@ def run_fit(
     *,
     jobs_dir: Path | None = None,
     now: datetime | None = None,
+    retriever: rag.Retriever | None = None,
 ) -> FitResult:
     """Analyse one job folder. The tracker is the tracker.csv next to the folder of the jobs."""
     now = now or datetime.now()
@@ -380,8 +383,9 @@ def run_fit(
     if later:
         raise FitError(f"{app_id} is at stage '{later[0]}': the analysis is not changed.")
 
-    report = ask_report(brain, build_prompt(root, posting))
-    messages: list[str] = []
+    retrieved = retriever.retrieve([(posting, FIT_K)], k_total=FIT_K) if retriever else None
+    report = ask_report(brain, build_prompt(root, posting, retrieved))
+    messages: list[str] = [retrieved.summary(retriever.whole_kit_size())] if retrieved and retriever else []
     chosen = variant_choice(folder)
     if chosen and chosen != report.variant:
         # He asked for this variant (--variant): the fit step reports its own opinion but does not override him.

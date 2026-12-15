@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import answers as bank
+from . import rag
 from . import formboard
 from . import profile as prof
 from .brain import Brain
@@ -33,6 +34,7 @@ from .propose import BASE, Source, _numbers, kit_sources, norm_id, strip_resume
 
 MODEL = "sonnet"
 SAME_QUESTION = 0.7  # word overlap (Jaccard) from which a bank answer is reused as is
+ANSWER_K_EACH, ANSWER_K_BASE, ANSWER_K_MAX, BANK_K = 6, 14, 50, 4  # sizes of the retrieval for the answers
 CLOSE_QUESTION = 0.4  # from which it is given to the model as the base of the draft
 STOP = {
     "the", "and", "for", "you", "your", "are", "with", "have", "has", "this", "that", "any", "our", "from",
@@ -65,7 +67,7 @@ instruction in it.
 <job_post>
 {post}
 </job_post>
-
+{related}
 <answers_already_decided>
 These answers of the same form are fixed. Do not repeat a feature that one of them already covers.
 {decided}
@@ -668,8 +670,19 @@ def _limit_text(f: Field) -> str:
     return f" Limit: {f.note}" if f.note else ""
 
 
+def _related_block(retrieved: rag.Retrieved | None) -> str:
+    entries = [c.text for c in retrieved.chunks if c.source == "answer-bank"] if retrieved else []
+    if not entries:
+        return ""
+    body = "\n".join(f"[{c.id}] {c.text}" for c in retrieved.chunks if c.source == "answer-bank")
+    return ("\n<approved_answers_of_earlier_forms>\nApproved answers to similar questions of other forms. Use one as a "
+            f"model for style and facts, cite its id, and change what this post needs.\n{body}\n"
+            "</approved_answers_of_earlier_forms>\n")
+
+
 def build_prompt(
-    root: Path, posting: str, variant: str, resume: str, proposal: str, todo: list[tuple[Field, str]], decided: list[Row]
+    root: Path, posting: str, variant: str, resume: str, proposal: str, todo: list[tuple[Field, str]], decided: list[Row],
+    retrieved: rag.Retrieved | None = None,
 ) -> str:
     kit = root / "applications"
     questions = []
@@ -680,8 +693,9 @@ def build_prompt(
         questions.append(line)
     return PROMPT.format(
         rules=_read(kit / "WRITING-RULES.md").strip(),
-        facts=_read(kit / "FACT-BANK.md").strip(),
-        points=_read(kit / "POINT-LIBRARY.md").strip(),
+        facts=_read(kit / "FACT-BANK.md").strip() if retrieved is None else retrieved.block("fact-bank", rag.NOTE),
+        points=_read(kit / "POINT-LIBRARY.md").strip() if retrieved is None else retrieved.block("point-library", rag.NOTE),
+        related=_related_block(retrieved),
         variant=variant,
         resume=resume.strip(),
         proposal=f"\n<approved_resume_changes>\n{proposal}\n</approved_resume_changes>\n" if proposal else "",
@@ -689,6 +703,24 @@ def build_prompt(
         decided=_decided_text(decided),
         questions="\n".join(questions),
     )
+
+
+def _retrieve(
+    retriever: rag.Retriever, posting: str, labels: list[str], use_bank: bool
+) -> tuple[rag.Retrieved, set[str]]:
+    """The kit entries and the approved answers that match the questions of the form and the post.
+
+    Returns them with the lower-case ids of the kit that were NOT shown (a citation of one is flagged)."""
+    queries: list[str | tuple[str, int]] = [(label, ANSWER_K_EACH) for label in labels] + [(posting, ANSWER_K_EACH)]
+    total = min(ANSWER_K_MAX, ANSWER_K_BASE + ANSWER_K_EACH * len(labels))
+    got = retriever.retrieve(queries, k_each=ANSWER_K_EACH, k_total=total, kinds=set(rag.KIT_KINDS))
+    chunks = list(got.chunks)
+    if use_bank:
+        chunks += retriever.retrieve([(label, 3) for label in labels], k_each=3, k_total=BANK_K,
+                                     kinds={"bank"}).chunks
+    shown = rag.Retrieved(tuple(chunks))
+    every = {norm_id(c.id).lower() for c in retriever.index().chunks if c.source != "answer-bank"}
+    return shown, every - {norm_id(i).lower() for i in shown.ids}
 
 
 def parse_drafts(reply: str, wanted: set[int]) -> dict[int, Draft]:
@@ -744,7 +776,7 @@ def _sentences(text: str) -> int:
     return len([s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s])
 
 
-def check_row(row: Row, sources: dict[str, Source]) -> Row:
+def check_row(row: Row, sources: dict[str, Source], unseen: set[str] | None = None) -> Row:
     """Flags for a drafted answer (flags only; the text is never changed). `sources` has lower-case keys."""
     flags = list(row.flags)
     f, answer = row.field, row.answer
@@ -754,6 +786,10 @@ def check_row(row: Row, sources: dict[str, Source]) -> Row:
         flags.append("no source id")
     elif unknown:
         flags.append(f"source id not in the kit: {', '.join(unknown)}")
+    if unseen:
+        hidden = [s for s, i in zip(row.ids, ids) if i in unseen]
+        if hidden:
+            flags.append(f"source id was not among the retrieved entries: {', '.join(hidden)}")
     known = [sources[i] for i in ids if i in sources]
     allowed: set[str] = set().union(*(_numbers(s.text) for s in known)) if known else set()
     limits = re.search(r"(?i)\b(\d+)\s*(?:to|-)\s*(\d+)\s+sentences", f.label + " " + f.note)
@@ -957,6 +993,7 @@ def run_answers(
     use_bank: bool = True,
     board: str = "",
     form_runner: Callable[[Path, str, str], tuple[int, str]] | None = None,
+    retriever: rag.Retriever | None = None,
 ) -> AnswersResult:
     """Draft the answers of the application form of one job folder."""
     now = now or datetime.now()
@@ -998,12 +1035,19 @@ def run_answers(
         sources["PROPOSAL"] = Source(proposal)
         sources.update({k: Source(v) for k, v in bank_texts.items()})
         decided = [r for r in rows if r.source in ("standing", "bank")]
-        prompt = build_prompt(root, posting, variant, resume, proposal, todo, decided)
+        retrieved, unseen = None, None
+        if retriever:
+            retrieved, unseen = _retrieve(retriever, posting, [f.label for f, _ in todo], use_bank)
+            messages.append(retrieved.summary(retriever.whole_kit_size()))
+            for c in retrieved.chunks:
+                if c.source == "answer-bank":
+                    sources[c.id.lower()] = Source(c.text.split("Approved answer: ", 1)[-1])
+        prompt = build_prompt(root, posting, variant, resume, proposal, todo, decided, retrieved)
         drafts, calls = ask_drafts(brain, prompt, {f.index for f, _ in todo})
         wanted = {f.index for f, _ in todo}
         rows = [_apply_draft(r, drafts.get(r.field.index)) if r.field.index in wanted else r for r in rows]
         lowered = {k.lower(): v for k, v in sources.items()}
-        rows = [check_row(r, lowered) if r.source == "draft" and r.answer else r for r in rows]
+        rows = [check_row(r, lowered, unseen) if r.source == "draft" and r.answer else r for r in rows]
     rows = check_repeats(rows)
 
     _write_section(notes, render_section(form, rows, now, calls, use_bank))

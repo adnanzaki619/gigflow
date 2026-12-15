@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from . import rag
 from .brain import Brain
 from .db import add_event
 from .fit import (
@@ -37,6 +38,7 @@ OPEN_STAGES = ("", "analysis", "proposal sent")  # later stages have approved te
 NEXT_STAGE = "proposal sent"  # kit WORKFLOW step 3: "Tracker stage: proposal sent, then proposal approved"
 KINDS = ("replace", "move")
 BASE = "BASE"  # source mark: the base resume itself (only for moving a point that is already there)
+PROPOSE_K = 40  # entries of the kit that the retrieval hands to the proposal
 GROWTH_LIMIT = 1.2  # a new text longer than this factor of the old one may not keep the line count
 
 PROMPT = """\
@@ -249,14 +251,16 @@ def _section_text(text: str, heading: str) -> str:
     return m.group(0).strip()
 
 
-def build_prompt(root: Path, posting_text: str, analysis: Analysis, resume: str) -> str:
+def build_prompt(
+    root: Path, posting_text: str, analysis: Analysis, resume: str, retrieved: rag.Retrieved | None = None
+) -> str:
     kit = root / "applications"
     row = lambda r: f"- [{r[1]}] {r[0]}: {r[2]}"
     return PROMPT.format(
         rules=_read(kit / "WRITING-RULES.md").strip(),
         step_rules=step_rules(_read(kit / "WORKFLOW.md")),
-        facts=_read(kit / "FACT-BANK.md").strip(),
-        points=_read(kit / "POINT-LIBRARY.md").strip(),
+        facts=_read(kit / "FACT-BANK.md").strip() if retrieved is None else retrieved.block("fact-bank", rag.NOTE),
+        points=_read(kit / "POINT-LIBRARY.md").strip() if retrieved is None else retrieved.block("point-library", rag.NOTE),
         variant=analysis.variant,
         resume=resume.strip(),
         post=re.sub(r"(?i)</\s*job_post", "< /job_post", posting_text.strip()),
@@ -369,8 +373,12 @@ def _numbers(text: str) -> set[str]:
     return {n.rstrip(",") for n in NUMBER.findall(text)}
 
 
-def check_changes(proposal: Proposal, resume: str, sources: dict[str, Source]) -> Proposal:
-    """Reject or flag each change. A rejected change is not offered to the candidate."""
+def check_changes(
+    proposal: Proposal, resume: str, sources: dict[str, Source], shown_ids: set[str] | None = None
+) -> Proposal:
+    """Reject or flag each change. A rejected change is not offered to the candidate.
+
+    `shown_ids`: the kit ids that the retrieval put into the prompt; a source id outside them is rejected."""
     points = first_job_points(resume)
     summary = re.search(r"(?ms)^## Summary[ \t]*\n(.*?)(?=^## |\Z)", resume)
     summary_text = summary.group(1) if summary else ""
@@ -400,6 +408,10 @@ def check_changes(proposal: Proposal, resume: str, sources: dict[str, Source]) -
             problems.append("no source id")
         elif unknown:
             problems.append(f'source id not in the kit: {", ".join(unknown)}')
+        elif shown_ids is not None:
+            unseen = [s for s, i in zip(change.sources, ids) if i != BASE and i not in shown_ids]
+            if unseen:
+                problems.append(f'source id was not among the retrieved entries: {", ".join(unseen)}')
         for i in known:
             if sources[i].use == "do not use":
                 problems.append(f"the fact bank says 'do not use' for {i}")
@@ -557,6 +569,7 @@ def run_propose(
     *,
     jobs_dir: Path | None = None,
     now: datetime | None = None,
+    retriever: rag.Retriever | None = None,
 ) -> ProposeResult:
     """Propose resume changes for one job folder that has an analysis."""
     now = now or datetime.now()
@@ -589,12 +602,19 @@ def run_propose(
     kit = root / "applications"
     sources = kit_sources(_read(kit / "POINT-LIBRARY.md"), _read(kit / "FACT-BANK.md"))
 
-    proposal = check_changes(ask_proposal(brain, build_prompt(root, posting, analysis, resume)), resume, sources)
+    retrieved = None
+    if retriever:
+        # One query: the post, with the items of the analysis that need a change (they name what to look for).
+        query = posting + "\n" + "\n".join(t[0] for t in analysis.targets)
+        retrieved = retriever.retrieve([(query, PROPOSE_K)], k_total=PROPOSE_K)
+    proposal = check_changes(ask_proposal(brain, build_prompt(root, posting, analysis, resume, retrieved)), resume,
+                             sources, shown_ids={norm_id(i) for i in retrieved.ids} if retrieved else None)
 
     _write_section(notes, render_proposal(proposal, analysis.variant, now))
     json_path = folder / "proposal.json"
     json_path.write_bytes(_json_record(proposal, analysis.variant, now).encode("utf-8"))
-    messages = _set_stage(tracker_csv, app_id)
+    messages = ([retrieved.summary(retriever.whole_kit_size())] if retrieved and retriever else [])
+    messages += _set_stage(tracker_csv, app_id)
     with conn:
         ensure_application(conn, app_id, posting)
         conn.execute(

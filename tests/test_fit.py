@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from job_agent import cli, fit, intake, tracker
+from job_agent import cli, fit, intake, rag, tracker
 from job_agent.brain import StubBrain
 
 APP_ID = "2026-01-15-example-co-mobile-engineer"
@@ -211,3 +211,21 @@ def test_job_that_waits_for_text_moves_on_after_the_fit_check(conn, root):
     assert (row["Stage"], row["Variant"], row["Next action"]) == ("analysis", "android", "send the proposal to Adnan")
     app = conn.execute("SELECT stage, next_action FROM applications").fetchone()
     assert tuple(app) == ("analysis", "send the proposal to Adnan")
+
+
+def test_fit_with_retrieval_gets_the_matching_kit_entries_only(conn, root, monkeypatch):
+    kit = root / "applications"
+    write(kit / "FACT-BANK.md", "## Part A: facts\n\n| ID | Fact |\n|---|---|\n"
+          "| A1-01 | Layers are modules. |\n| A1-02 | A thread-safety race in a parser was fixed. |\n")
+    write(kit / "POINT-LIBRARY.md", "## Part 2: reserve texts\n\n### R1. Reviews\n\n- Code reviews.\n")
+    posting = kit / "jobs" / APP_ID / "posting.md"
+    write(posting, posting.read_text(encoding="utf-8") + "\nWe need thread safety and race fixes.\n")
+    monkeypatch.setattr(fit, "FIT_K", 1)
+    retriever = rag.Retriever(root / "data" / "rag-index.json", kit, conn)
+    result, brain = None, StubBrain(replies=[reply()])
+    result = fit.run_fit(conn, root, APP_ID, brain, now=NOW, retriever=retriever)
+    prompt = brain.prompts[0]
+    assert "A1-02" in prompt and "A1-01" not in prompt and rag.NOTE in prompt
+    assert "RESUME-android" in prompt and "RULE-TEXT" in prompt  # the rules and resumes stay whole
+    assert result.messages[0].startswith("retrieval: 1 kit entries")
+    assert (root / "data" / "rag-index.json").is_file()

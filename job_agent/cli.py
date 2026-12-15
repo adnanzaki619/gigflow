@@ -6,9 +6,10 @@ import argparse
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
-from . import __version__, answers, db, fit, formanswers, guard, intake, propose, review, tracker
+from . import __version__, answers, db, fit, formanswers, guard, intake, propose, rag, review, tracker
 from .brain import BrainError, ClaudeCodeBrain, find_claude_cli
 from .config import REPO_ROOT, ROOT_ENV_VAR, ConfigError, load_settings
 from .profile import ProfileError, load_profile
@@ -62,13 +63,44 @@ def cmd_intake(a: argparse.Namespace) -> int:
     return 0
 
 
+def _retriever(s, conn, a: argparse.Namespace) -> rag.Retriever | None:
+    """The retrieval over the kit, unless --no-rag (then the prompts carry the whole kit files)."""
+    data_dir = getattr(s, "data_dir", None)  # a test stand-in for the settings may lack it
+    if getattr(a, "no_rag", False) or data_dir is None or s.job_search_root is None:
+        return None
+    return rag.Retriever(data_dir / rag.INDEX_NAME, s.job_search_root / "applications", conn)
+
+
+def cmd_rag(a: argparse.Namespace) -> int:
+    """Show the index of the kit (rebuilt if a kit file changed) and, with words, what it retrieves."""
+    try:
+        s = load_settings()
+        if s.job_search_root is None or s.data_dir is None:
+            raise ConfigError("The index needs the private data folder and the job search folder.")
+        retriever = rag.Retriever(s.data_dir / rag.INDEX_NAME, s.job_search_root / "applications", db.connect(s.db_path))
+        if a.rebuild:
+            retriever.index_path.unlink(missing_ok=True)
+        index = retriever.index()
+    except (ConfigError, OSError) as e:
+        print(f"rag: ERROR {e}")
+        return 1
+    kinds = Counter(c.kind for c in index.chunks)
+    print(f"index: {len(index.chunks)} entries ({', '.join(f'{k} {n}' for k, n in sorted(kinds.items()))}); "
+          f"{'rebuilt now' if retriever.rebuilt else 'up to date'}; file {retriever.index_path}")
+    if a.query:
+        for chunk, score in index.search(" ".join(a.query), k_total=a.k, method=a.method):
+            print(f"{score:.3f}  {chunk.id}: {chunk.text[:90]}")
+    return 0
+
+
 def cmd_fit(a: argparse.Namespace) -> int:
     try:
         s = load_settings()
         if s.job_search_root is None:
             raise ConfigError(f"No job search folder configured. Set {ROOT_ENV_VAR} or job_search_root.")
-        result = fit.run_fit(db.connect(s.db_path), s.job_search_root, a.job_id, ClaudeCodeBrain(),
-                             jobs_dir=a.jobs_dir)
+        conn = db.connect(s.db_path)
+        result = fit.run_fit(conn, s.job_search_root, a.job_id, ClaudeCodeBrain(), jobs_dir=a.jobs_dir,
+                             retriever=_retriever(s, conn, a))
     except (ConfigError, fit.FitError, BrainError) as e:
         print(f"fit: ERROR {e}")
         return 1
@@ -90,8 +122,9 @@ def cmd_propose(a: argparse.Namespace) -> int:
         s = load_settings()
         if s.job_search_root is None:
             raise ConfigError(f"No job search folder configured. Set {ROOT_ENV_VAR} or job_search_root.")
-        result = propose.run_propose(db.connect(s.db_path), s.job_search_root, a.job_id, ClaudeCodeBrain(),
-                                     jobs_dir=a.jobs_dir)
+        conn = db.connect(s.db_path)
+        result = propose.run_propose(conn, s.job_search_root, a.job_id, ClaudeCodeBrain(), jobs_dir=a.jobs_dir,
+                                     retriever=_retriever(s, conn, a))
     except (ConfigError, fit.FitError, BrainError) as e:
         print(f"propose: ERROR {e}")
         return 1
@@ -118,9 +151,10 @@ def cmd_answers(a: argparse.Namespace) -> int:
         s = load_settings()
         if s.job_search_root is None:
             raise ConfigError(f"No job search folder configured. Set {ROOT_ENV_VAR} or job_search_root.")
-        result = formanswers.run_answers(db.connect(s.db_path), s.job_search_root, a.job_id, ClaudeCodeBrain(),
+        conn = db.connect(s.db_path)
+        result = formanswers.run_answers(conn, s.job_search_root, a.job_id, ClaudeCodeBrain(),
                                          load_profile(s.profile_path), jobs_dir=a.jobs_dir,
-                                         use_bank=not a.no_bank, board=a.board)
+                                         use_bank=not a.no_bank, board=a.board, retriever=_retriever(s, conn, a))
     except (ConfigError, fit.FitError, BrainError, ProfileError) as e:
         print(f"answers: ERROR {e}")
         return 1
@@ -194,7 +228,8 @@ def _prepare(a: argparse.Namespace, by_hand: bool = False) -> int:
                     conn.execute("UPDATE applications SET stage = 'intake' WHERE id = ?", (job_id,))
                 db.add_event(conn, job_id, "intake", "text added by hand")
         result = review.run_prepare(conn, s.job_search_root, job_id, ClaudeCodeBrain(), load_profile(s.profile_path),
-                                    jobs_dir=a.jobs_dir, redo=a.redo, board=a.board, use_bank=not a.no_bank)
+                                    jobs_dir=a.jobs_dir, redo=a.redo, board=a.board, use_bank=not a.no_bank,
+                                    retriever=_retriever(s, conn, a))
     except (ConfigError, intake.IntakeError, fit.FitError, BrainError, ProfileError) as e:
         print(f"prepare: ERROR {e}")
         return 1
@@ -306,16 +341,19 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("fit", help="check how well a job fits (one model call)")
     s.add_argument("job_id")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
     s.set_defaults(fn=cmd_fit)
     s = sub.add_parser("propose", help="propose resume changes for a job (one model call)")
     s.add_argument("job_id")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
     s.set_defaults(fn=cmd_propose)
     s = sub.add_parser("answers", help="draft the answers of the application form (one model call at most)")
     s.add_argument("job_id")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.add_argument("--no-bank", action="store_true", help="do not reuse answers of the answer bank")
     s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
+    s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
     s.set_defaults(fn=cmd_answers)
     s = sub.add_parser("prepare", help="fit, proposal, answers and a resume preview: the Review 1 package")
     s.add_argument("job_id", nargs="?", help="a job id, or use --url")
@@ -330,6 +368,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--no-bank", action="store_true", help="do not reuse answers of the answer bank")
     s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
     s.set_defaults(fn=cmd_prepare)
     s = sub.add_parser("retry", help="prepare again a job whose posting.md you filled in by hand")
     s.add_argument("job_id")
@@ -341,7 +380,14 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--company", default="", help=argparse.SUPPRESS)
     s.add_argument("--title", default="", help=argparse.SUPPRESS)
     s.add_argument("--location", default="", help=argparse.SUPPRESS)
+    s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
     s.set_defaults(fn=cmd_retry, url=None)
+    s = sub.add_parser("rag", help="show the retrieval index of the kit; with words, show what it retrieves")
+    s.add_argument("query", nargs="*", help="words to search")
+    s.add_argument("--k", type=int, default=10, help="entries to show")
+    s.add_argument("--method", choices=("hybrid", "bm25", "trigram"), default="hybrid")
+    s.add_argument("--rebuild", action="store_true", help="build the index again")
+    s.set_defaults(fn=cmd_rag)
     s = sub.add_parser("approve", help="apply the approved changes, build the final PDF, write the answers")
     s.add_argument("job_id")
     s.add_argument("--changes", help="numbers of the changes to apply, for example 1,3 (default: all)")

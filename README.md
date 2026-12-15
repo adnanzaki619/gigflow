@@ -47,6 +47,10 @@ a word or phrase (case-insensitive, whole word), or a regular expression after `
 - `job-agent approve <job-id> [--changes 1,3] [--skip 2]`: applies only the approved changes to `resume.md`, runs the final build, sets the stage `pdf approved`, and writes the final `answers.json` and `answers.txt`. No browser, no form input, no submit.
 - `job-agent seed-answers <answers.txt> --application <id> --approved-on <date>`.
 
+## Retrieval over the kit (RAG)
+
+`fit`, `propose` and `answers` do not paste the whole fact bank and point library into the prompt. The kit and the answer bank are cut into entries that keep their source ids (`A1-05`, `R13`, `PL1`, `C:Kotlin`, `BANK12`), indexed, and the entries that match the post (and, for `answers`, each question) are retrieved: BM25 plus a character 3-gram ranker, fused with reciprocal rank fusion, all in Python with no network and no embedding model. The index is `rag-index.json` in the private data folder; it stores a hash of each kit file and of the answer bank and is rebuilt when one changes. The writing rules stay whole (rules, not facts). The Python checks still run against the whole kit, and a source id that was not among the retrieved entries is rejected (`propose`) or flagged (`answers`). `--no-rag` gives the model the whole files again; `job-agent rag [words]` shows the index and what it retrieves.
+
 ## Dashboard
 
 `job-agent serve` starts a small phone-friendly web app: the queue by stage, the Review 1 card of each
