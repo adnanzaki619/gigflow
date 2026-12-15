@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, answers, db, fit, formanswers, guard, intake, propose, tracker
+from . import __version__, answers, db, fit, formanswers, guard, intake, propose, review, tracker
 from .brain import BrainError, ClaudeCodeBrain, find_claude_cli
 from .config import REPO_ROOT, ROOT_ENV_VAR, ConfigError, load_settings
 from .profile import ProfileError, load_profile
@@ -136,6 +136,86 @@ def cmd_answers(a: argparse.Namespace) -> int:
     return 0
 
 
+def _search_root():
+    s = load_settings()
+    if s.job_search_root is None:
+        raise ConfigError(f"No job search folder configured. Set {ROOT_ENV_VAR} or job_search_root.")
+    return s
+
+
+def cmd_prepare(a: argparse.Namespace) -> int:
+    try:
+        s = _search_root()
+        conn = db.connect(s.db_path)
+        job_id = a.job_id
+        if a.url:
+            if job_id:
+                raise ConfigError("Give a job id or --url, not both.")
+            made = intake.intake(conn, s.job_search_root, a.url, variant=a.variant, company=a.company,
+                                 title=a.title, location=a.location, board=a.board)
+            job_id = made.application_id
+            print(f"{job_id}: intake done, posting text {'saved' if made.has_text else 'TODO, see archive folder'}")
+            for line in made.messages:
+                print(f"note: {line}")
+        if not job_id:
+            raise ConfigError("Give a job id or --url.")
+        result = review.run_prepare(conn, s.job_search_root, job_id, ClaudeCodeBrain(), load_profile(s.profile_path),
+                                    jobs_dir=a.jobs_dir, redo=a.redo, board=a.board, use_bank=not a.no_bank)
+    except (ConfigError, intake.IntakeError, fit.FitError, BrainError, ProfileError) as e:
+        print(f"prepare: ERROR {e}")
+        return 1
+    d, b = result.data, result.build
+    print(f"{job_id}: Review 1 package, stage {d['stage']}; steps: {'; '.join(result.steps)}")
+    print(f"fit {d['fit'] or '?'}, variant {d['variant']}, {len(d['changes'])} changes, {len(d['answers'])} form fields, "
+          f"{len(d['needs_person'])} need you")
+    if d["eligible"] is False:
+        print(f"NOT ELIGIBLE: {d['eligibility_reason']}")
+    if b is not None:
+        if b.ready:
+            print(f"preview READY: {b.pages}; {b.free_pt} pt free; {b.checks_pass} checks pass, {b.checks_fail} fail")
+            print(f"picture: {b.picture}")
+        else:
+            print("preview NOT READY:")
+            for problem in b.problems:
+                print(f"  - {problem}")
+            if b.explanation:
+                print(b.explanation)
+    print(f"review: {result.review_md}")
+    for line in result.messages:
+        print(f"note: {line}")
+    return 0 if b is None or b.ready else 2
+
+
+def cmd_approve(a: argparse.Namespace) -> int:
+    try:
+        s = _search_root()
+        result = review.run_approve(db.connect(s.db_path), s.job_search_root, a.job_id,
+                                    changes=review.parse_numbers(a.changes), skip=review.parse_numbers(a.skip),
+                                    jobs_dir=a.jobs_dir)
+    except (ConfigError, fit.FitError) as e:
+        print(f"approve: ERROR {e}")
+        return 1
+    b = result.build
+    if not result.ready:
+        print("final build NOT READY:")
+        for problem in b.problems:
+            print(f"  - {problem}")
+        if b.explanation:
+            print(b.explanation)
+    else:
+        print(f"{a.job_id}: stage {review.APPROVED_STAGE}; changes applied {result.approved or 'none'}, "
+              f"skipped {result.skipped or 'none'}")
+        print(f"build READY: {b.pages}; {b.free_pt} pt free; {b.checks_pass} checks pass, {b.checks_fail} fail")
+        print(f"picture: {b.picture}")
+        if result.answers_txt:
+            print(f"answers: {result.answers_txt}")
+        if result.attach:
+            print(f"folder with only the resume: {result.attach}")
+    for line in result.messages:
+        print(f"note: {line}")
+    return 0 if result.ready else 2
+
+
 def cmd_import_tracker(a: argparse.Namespace) -> int:
     n = tracker.import_csv(_conn(), a.csv)
     print(f"imported {n} rows")
@@ -192,6 +272,24 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--no-bank", action="store_true", help="do not reuse answers of the answer bank")
     s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
     s.set_defaults(fn=cmd_answers)
+    s = sub.add_parser("prepare", help="fit, proposal, answers and a resume preview: the Review 1 package")
+    s.add_argument("job_id", nargs="?", help="a job id, or use --url")
+    s.add_argument("--url", help="posting link: runs intake first")
+    s.add_argument("--variant", choices=intake.VARIANTS, default="android", help="base resume of the intake (--url)")
+    s.add_argument("--company", default="")
+    s.add_argument("--title", default="")
+    s.add_argument("--location", default="")
+    s.add_argument("--redo", action="store_true", help="run the steps again even if their files exist")
+    s.add_argument("--no-bank", action="store_true", help="do not reuse answers of the answer bank")
+    s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
+    s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.set_defaults(fn=cmd_prepare)
+    s = sub.add_parser("approve", help="apply the approved changes, build the final PDF, write the answers")
+    s.add_argument("job_id")
+    s.add_argument("--changes", help="numbers of the changes to apply, for example 1,3 (default: all)")
+    s.add_argument("--skip", help="numbers of the changes to leave out, for example 2")
+    s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.set_defaults(fn=cmd_approve)
     s = sub.add_parser("import-tracker", help="import a tracker CSV into the database")
     s.add_argument("csv", type=Path)
     s.set_defaults(fn=cmd_import_tracker)
