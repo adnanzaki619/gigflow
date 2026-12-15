@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-INDEX_VERSION = 3  # change it when the chunker or the index format changes: old files are rebuilt
+INDEX_VERSION = 4  # change it when the chunker or the index format changes: old files are rebuilt
 INDEX_NAME = "rag-index.json"
 FACT_BANK = "FACT-BANK.md"
 POINT_LIBRARY = "POINT-LIBRARY.md"
@@ -58,7 +58,7 @@ class Chunk:
     pos: int  # position in the source, for the order in a prompt
     text: str  # what the prompt shows
     title: str = ""  # heading the entry sits under: searched, not shown
-    always: bool = False  # always handed to the model: the how-to-use text and the gaps of each track (short, and a claim must not slip past them)
+    always: bool = False  # always handed to the model: the how-to-use text, the gaps of each track and the claims-and-limits table (short; a limit must not be missed)
 
     @property
     def key(self) -> str:
@@ -184,7 +184,7 @@ def chunk_point_library(text: str) -> list[Chunk]:
             guide.append("\n".join(ln for ln in lines if ln.strip() and not ln.startswith(("-", "|", "#"))).strip())
         if head.startswith("part 1"):
             for cells in _table_rows(lines)[1:]:
-                add("PL1", "claim", text="| " + " | ".join(cells) + " |", title="claims and limits")
+                add("PL1", "claim", text="| " + " | ".join(cells) + " |", title="claims and limits", always=True)
         elif head.startswith("part 2"):
             for sub_title, sub in _sections("\n".join(lines), "### "):
                 m = re.match(r"(R\d+)\.", sub_title)

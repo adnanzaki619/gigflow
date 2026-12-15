@@ -142,7 +142,7 @@ def test_keyword_row_keeps_its_use_column_and_group(chunks):
 
 
 def test_point_library_is_cut_into_rows_reserve_texts_jobs_and_skills(chunks):
-    assert len(by_id(chunks, "PL1")) == 2
+    assert len(by_id(chunks, "PL1")) == 2 and all(c.always for c in by_id(chunks, "PL1"))
     assert [c.id for c in chunks if c.kind == "reserve"] == ["R1", "R2"]
     assert "Use for: a post that says code review." in by_id(chunks, "R1")[0].text
     assert len(by_id(chunks, "PL3")) == 2 and len(by_id(chunks, "PL4")) == 2
@@ -298,7 +298,7 @@ def test_a_missing_kit_gives_an_empty_index_and_no_crash(tmp_path):
 def test_retriever_hands_over_the_always_entries_and_the_hits_in_kit_order(kit, tmp_path):
     r = rag.Retriever(tmp_path / "i.json", kit)
     got = r.retrieve("thread safety race parser", k_total=1)
-    assert got.ids == {"FB-USE", "PL-USE", "FB-D", "A2-01"}
+    assert got.ids == {"FB-USE", "PL-USE", "FB-D", "PL1", "A2-01"}  # guide, gaps and the claims table are always there
     block = got.block("fact-bank", rag.NOTE)
     assert block.startswith("(Retrieved for this job") and "thread-safety" in block
     assert "pure Kotlin" not in block and "retrieval system" in block  # the gaps are always there
