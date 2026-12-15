@@ -61,6 +61,34 @@ a word or phrase (case-insensitive, whole word), or a regular expression after `
 
 Two datasets. The public sample (`examples/eval-sample`: a made-up kit, five made-up postings with labels, three saved packages, one of them with three faults planted on purpose that the grounding suite must catch) runs in the tests and in CI (`.github/workflows/ci.yml`) against the thresholds in its `eval.json`; the command exits 1 when one is missed. A private set lives in `<data folder>/evals/private/eval.json` and points at real jobs where a human decision exists; nothing of it is copied into this repository. See `examples/eval-sample/eval.json` for the format.
 
+## MCP server
+
+`job-agent mcp` serves five read-only tools on stdio (Python `mcp` SDK 2.x), so that Claude Code, Claude Desktop or any MCP client can look things up in the agent's data:
+
+| Tool | Returns |
+| --- | --- |
+| `search_kit(query, k)` | entries of the fact bank and the point library through the retriever of the RAG layer (BM25 + 3-gram), each with its source id (`A1-05`, `R13`, `PL1`, `C:Kotlin`), kind, topic and text |
+| `search_answers(query, k)` | approved answers of earlier forms (`BANK12`) with question, answer and the job they came from |
+| `list_jobs(stage, limit)` | the tracker, newest first, with a `has_review1` flag |
+| `get_job(job_id)` | one tracker job with its link, stage, notes and recent events |
+| `get_review(job_id)` | the Review 1 package: fit and variant with reasons, proposed changes with source ids and flags, rejected changes, gaps, drafted form answers |
+
+There is no write tool: the database is opened read-only, the index is built in memory, no tool takes a path (job ids are checked), and every tool is marked `readOnlyHint`. No contact data leaves the server by default: e-mail addresses, phone numbers, profile-page links and the contact values of the profile are replaced by `[contact removed]`, and the standing answers of a package (they come from the profile) are withheld. `--include-personal` turns both off for the whole server; a tool call cannot. It reads the same private-data configuration as the other commands (`JOB_AGENT_DATA` and `JOB_AGENT_SEARCH_ROOT`, or `~/.job-agent.toml`).
+
+Register it with Claude Code (path of your own virtual environment):
+
+```
+claude mcp add job-agent --scope user -- <repo>/.venv/Scripts/python.exe -m job_agent.cli mcp
+```
+
+or in the configuration of Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{ "mcpServers": { "job-agent": { "command": "<repo>/.venv/Scripts/python.exe", "args": ["-m", "job_agent.cli", "mcp"] } } }
+```
+
+The model calls that `job-agent` makes itself (`claude -p`) run with `--strict-mcp-config`, so this server is never visible to them.
+
 ## Dashboard
 
 `job-agent serve` starts a small phone-friendly web app: the queue by stage, the Review 1 card of each

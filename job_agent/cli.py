@@ -143,6 +143,12 @@ def cmd_eval(a: argparse.Namespace) -> int:
     return 1 if run.failures else 0
 
 
+def cmd_mcp(a: argparse.Namespace) -> int:
+    from . import mcpserver  # the SDK is imported only here
+
+    return mcpserver.run(include_personal=a.include_personal, jobs_dir=a.jobs_dir)
+
+
 def cmd_fit(a: argparse.Namespace) -> int:
     try:
         s = load_settings()
@@ -447,6 +453,11 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--out", type=Path, help="folder for the result files (default: evals/history in the private data folder)")
     s.add_argument("--no-save", action="store_true", help="print only: no result files")
     s.set_defaults(fn=cmd_eval)
+    s = sub.add_parser("mcp", help="MCP server on stdio: read-only tools over the kit, the answer bank, the tracker and the Review 1 packages")
+    s.add_argument("--include-personal", action="store_true",
+                   help="do not remove contact data and standing answers from the output (default: removed)")
+    s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.set_defaults(fn=cmd_mcp)
     s = sub.add_parser("approve", help="apply the approved changes, build the final PDF, write the answers")
     s.add_argument("job_id")
     s.add_argument("--changes", help="numbers of the changes to apply, for example 1,3 (default: all)")
