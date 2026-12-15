@@ -40,5 +40,6 @@ a word or phrase (case-insensitive, whole word), or a regular expression after `
 - `job-agent intake <url>`: job folder, saved pages, posting text and a database row for one link (no model call).
 - `job-agent fit <job-id>`: one model call that writes eligibility, resume variant, fit and a keyword table into the job's notes.
 - `job-agent propose <job-id>`: one model call that proposes resume changes (exact old text, new text, sources of the kit) into the job's notes; Python checks each change, and no resume file is changed.
+- `job-agent answers <job-id>`: reads the public form of the job board, fills each field from the standing answers of the profile, then from the answer bank (`--no-bank` skips it), and drafts the rest with one model call; every draft cites its sources and Python flags what it cannot support. Salary, references, consent boxes and unknown required fields go to a "needs your answer" list. Writes `form.json`, `answers.json` and a section of the notes; nothing is entered or sent.
 - `job-agent import-tracker <csv>` / `job-agent export-tracker <csv>`: tracker CSV round trip.
 - `job-agent seed-answers <answers.txt> --application <id> --approved-on <date>`.

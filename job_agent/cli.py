@@ -8,10 +8,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, answers, db, fit, guard, intake, propose, tracker
+from . import __version__, answers, db, fit, formanswers, guard, intake, propose, tracker
 from .brain import BrainError, ClaudeCodeBrain, find_claude_cli
 from .config import REPO_ROOT, ROOT_ENV_VAR, ConfigError, load_settings
-from .profile import load_profile
+from .profile import ProfileError, load_profile
 
 
 def cmd_doctor(_: argparse.Namespace) -> int:
@@ -109,6 +109,33 @@ def cmd_propose(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_answers(a: argparse.Namespace) -> int:
+    try:
+        s = load_settings()
+        if s.job_search_root is None:
+            raise ConfigError(f"No job search folder configured. Set {ROOT_ENV_VAR} or job_search_root.")
+        result = formanswers.run_answers(db.connect(s.db_path), s.job_search_root, a.job_id, ClaudeCodeBrain(),
+                                         load_profile(s.profile_path), jobs_dir=a.jobs_dir,
+                                         use_bank=not a.no_bank, board=a.board)
+    except (ConfigError, fit.FitError, BrainError, ProfileError) as e:
+        print(f"answers: ERROR {e}")
+        return 1
+    rows = result.rows
+    count = lambda src: sum(1 for r in rows if r.source == src and not r.needs)
+    needs = [r for r in rows if r.needs]
+    print(f"{a.job_id}: {len(rows)} fields ({result.form.board or 'form not read'}); standing {count('standing')}, "
+          f"bank {count('bank')}, draft {count('draft')}, need an answer {len(needs)}; {result.model_calls} model calls")
+    for r in rows:
+        for flag in r.flags:
+            print(f"CHECK {r.field.index}. {r.field.label[:50]}: {flag}")
+    for r in needs:
+        print(f"needs you: {r.field.label[:70]}: {r.needs}")
+    print(f"answers: {result.notes}")
+    for line in result.messages:
+        print(f"note: {line}")
+    return 0
+
+
 def cmd_import_tracker(a: argparse.Namespace) -> int:
     n = tracker.import_csv(_conn(), a.csv)
     print(f"imported {n} rows")
@@ -159,6 +186,12 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("job_id")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.set_defaults(fn=cmd_propose)
+    s = sub.add_parser("answers", help="draft the answers of the application form (one model call at most)")
+    s.add_argument("job_id")
+    s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.add_argument("--no-bank", action="store_true", help="do not reuse answers of the answer bank")
+    s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
+    s.set_defaults(fn=cmd_answers)
     s = sub.add_parser("import-tracker", help="import a tracker CSV into the database")
     s.add_argument("csv", type=Path)
     s.set_defaults(fn=cmd_import_tracker)
