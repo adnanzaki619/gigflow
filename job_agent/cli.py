@@ -9,7 +9,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import __version__, answers, db, fit, formanswers, guard, intake, propose, rag, review, tracker
+from . import __version__, answers, db, embed, fit, formanswers, guard, intake, propose, rag, review, tracker
 from .brain import BrainError, ClaudeCodeBrain, find_claude_cli
 from .config import REPO_ROOT, ROOT_ENV_VAR, ConfigError, load_settings
 from .profile import ProfileError, load_profile
@@ -68,7 +68,10 @@ def _retriever(s, conn, a: argparse.Namespace) -> rag.Retriever | None:
     data_dir = getattr(s, "data_dir", None)  # a test stand-in for the settings may lack it
     if getattr(a, "no_rag", False) or data_dir is None or s.job_search_root is None:
         return None
-    return rag.Retriever(data_dir / rag.INDEX_NAME, s.job_search_root / "applications", conn)
+    # Opt-in: on the labelled jobs the embeddings did not beat BM25 + 3-gram (evals-mcp-report.md). The model is read from
+    # the cache of the data folder and never downloaded here.
+    embedder = embed.load_embedder(data_dir) if getattr(a, "embeddings", False) else None
+    return rag.Retriever(data_dir / rag.INDEX_NAME, s.job_search_root / "applications", conn, embedder=embedder)
 
 
 def cmd_rag(a: argparse.Namespace) -> int:
@@ -77,7 +80,14 @@ def cmd_rag(a: argparse.Namespace) -> int:
         s = load_settings()
         if s.job_search_root is None or s.data_dir is None:
             raise ConfigError("The index needs the private data folder and the job search folder.")
-        retriever = rag.Retriever(s.data_dir / rag.INDEX_NAME, s.job_search_root / "applications", db.connect(s.db_path))
+        embedder = embed.load_embedder(s.data_dir, download=a.download_model) if (a.embeddings or a.download_model) else None
+        if a.embeddings and embedder is None:
+            raise ConfigError("The embedding model is not available (package or cached files missing): "
+                              "run job-agent rag --download-model.")
+        if a.download_model and embedder is None:
+            raise ConfigError("The embedding model could not be loaded: install it with pip install \"job-agent[embeddings]\".")
+        retriever = rag.Retriever(s.data_dir / rag.INDEX_NAME, s.job_search_root / "applications", db.connect(s.db_path),
+                                  method=a.method, embedder=embedder)
         if a.rebuild:
             retriever.index_path.unlink(missing_ok=True)
         index = retriever.index()
@@ -87,6 +97,7 @@ def cmd_rag(a: argparse.Namespace) -> int:
     kinds = Counter(c.kind for c in index.chunks)
     print(f"index: {len(index.chunks)} entries ({', '.join(f'{k} {n}' for k, n in sorted(kinds.items()))}); "
           f"{'rebuilt now' if retriever.rebuilt else 'up to date'}; file {retriever.index_path}")
+    print(f"embeddings: {index.embedder_name + ' (in use)' if index.has_dense else 'not in use (BM25 + 3-gram only)'}")
     if a.query:
         for chunk, score in index.search(" ".join(a.query), k_total=a.k, method=a.method):
             print(f"{score:.3f}  {chunk.id}: {chunk.text[:90]}")
@@ -128,7 +139,15 @@ def cmd_eval(a: argparse.Namespace) -> int:
                 raise DatasetError("The verdict suite calls a model: add --live (the Claude Code CLI) or --stub "
                                    "(the canned replies of a public set).")
         modes = tuple(x.strip() for x in a.modes.split(",") if x.strip())
-        run = runner.run_eval(ds, suites, brain=brain, modes=modes)
+        embedder = None
+        if a.embedder == "stub":
+            embedder = embed.HashEmbedder()
+        elif a.embedder == "model":
+            embedder = embed.load_embedder(load_settings().data_dir)
+            if embedder is None:
+                raise DatasetError("The embedding model is not available (package or cached files missing); "
+                                   "run job-agent rag --download-model.")
+        run = runner.run_eval(ds, suites, brain=brain, modes=modes, embedder=embedder)
         folder = a.out
         if folder is None and not a.no_save:
             s = load_settings()
@@ -398,11 +417,13 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("job_id")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
+    s.add_argument("--embeddings", action="store_true", help="add the local embedding model to the ranking (off by default: no gain measured)")
     s.set_defaults(fn=cmd_fit)
     s = sub.add_parser("propose", help="propose resume changes for a job (one model call)")
     s.add_argument("job_id")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
+    s.add_argument("--embeddings", action="store_true", help="add the local embedding model to the ranking (off by default: no gain measured)")
     s.set_defaults(fn=cmd_propose)
     s = sub.add_parser("answers", help="draft the answers of the application form (one model call at most)")
     s.add_argument("job_id")
@@ -410,6 +431,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--no-bank", action="store_true", help="do not reuse answers of the answer bank")
     s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
     s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
+    s.add_argument("--embeddings", action="store_true", help="add the local embedding model to the ranking (off by default: no gain measured)")
     s.set_defaults(fn=cmd_answers)
     s = sub.add_parser("prepare", help="fit, proposal, answers and a resume preview: the Review 1 package")
     s.add_argument("job_id", nargs="?", help="a job id, or use --url")
@@ -425,6 +447,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--board", default="", help="Greenhouse board name, for links on a company site")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
+    s.add_argument("--embeddings", action="store_true", help="add the local embedding model to the ranking (off by default: no gain measured)")
     s.set_defaults(fn=cmd_prepare)
     s = sub.add_parser("retry", help="prepare again a job whose posting.md you filled in by hand")
     s.add_argument("job_id")
@@ -437,11 +460,16 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--title", default="", help=argparse.SUPPRESS)
     s.add_argument("--location", default="", help=argparse.SUPPRESS)
     s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
+    s.add_argument("--embeddings", action="store_true", help="add the local embedding model to the ranking (off by default: no gain measured)")
     s.set_defaults(fn=cmd_retry, url=None)
     s = sub.add_parser("rag", help="show the retrieval index of the kit; with words, show what it retrieves")
     s.add_argument("query", nargs="*", help="words to search")
     s.add_argument("--k", type=int, default=10, help="entries to show")
-    s.add_argument("--method", choices=("hybrid", "bm25", "trigram"), default="hybrid")
+    s.add_argument("--method", choices=("auto", "all", "hybrid", "bm25", "trigram", "dense"), default="auto",
+                   help="hybrid is BM25 + 3-gram; all adds the embeddings; auto = all if the model is there")
+    s.add_argument("--embeddings", action="store_true", help="add the local embedding model to the ranking (it must be downloaded)")
+    s.add_argument("--download-model", action="store_true",
+                   help="download the embedding model into the private data folder (needs job-agent[embeddings])")
     s.add_argument("--rebuild", action="store_true", help="build the index again")
     s.set_defaults(fn=cmd_rag)
     s = sub.add_parser("eval", help="run the evals: grounding, retrieval and (opt-in) verdict, over a labelled dataset")
@@ -452,6 +480,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--modes", default="rag", help="verdict prompts: rag, whole or rag,whole (whole doubles the calls)")
     s.add_argument("--out", type=Path, help="folder for the result files (default: evals/history in the private data folder)")
     s.add_argument("--no-save", action="store_true", help="print only: no result files")
+    s.add_argument("--embedder", choices=("off", "model", "stub"), default="off",
+                   help="retrieval suite: add the dense ranker: the cached local model, or a deterministic stub (tests)")
     s.set_defaults(fn=cmd_eval)
     s = sub.add_parser("mcp", help="MCP server on stdio: read-only tools over the kit, the answer bank, the tracker and the Review 1 packages")
     s.add_argument("--include-personal", action="store_true",

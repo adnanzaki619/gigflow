@@ -76,7 +76,8 @@ def _retrieval_md(r: retrieval.RetrievalResult) -> list[str]:
     head = "| Setting | " + " | ".join(f"`{_short(j.job)}`" for j in jobs) + " | All labels | Kit in prompt |"
     out = ["### Retrieval (no model call)", "",
            f"Recall of the kit entries a human used ({sum(j.resolved for j in jobs)} labels in {len(jobs)} jobs; "
-           f"the kit has {r.kit_entries} entries, {r.kit_chars:,} characters).", "",
+           f"the kit has {r.kit_entries} entries, {r.kit_chars:,} characters)."
+           + (f" Dense ranker: `{r.embedder}`." if r.embedder else ""), "",
            head, "| --- |" + " ---: |" * (len(jobs) + 2)]
     for setting in r.settings():
         cells = [f"{j.found.get(setting, 0)}/{j.resolved}" for j in jobs]
@@ -87,11 +88,12 @@ def _retrieval_md(r: retrieval.RetrievalResult) -> list[str]:
     if unresolved:
         out += ["Labels that match no entry of the kit (left out): "
                 + ", ".join(f"`{_short(j)}` {u}" for j, u in unresolved), ""]
-    missed = [(j.job, j.missed.get(retrieval.PROMPT_SETTING, [])) for j in jobs]
-    missed = [(j, m) for j, m in missed if m]
-    if missed:
-        out += ["Not in the prompt at k40 + always-on: "
-                + "; ".join(f"`{_short(j)}`: {', '.join(m)}" for j, m in missed), ""]
+    for setting in (retrieval.PROMPT_SETTING, retrieval.PROMPT_DENSE_SETTING):
+        missed = [(j.job, j.missed.get(setting, [])) for j in jobs]
+        missed = [(j, m) for j, m in missed if m]
+        if missed and setting in r.settings():
+            out += [f"Not in the prompt ({setting}): "
+                    + "; ".join(f"`{_short(j)}`: {', '.join(m)}" for j, m in missed), ""]
     return out
 
 
@@ -126,6 +128,7 @@ def run_eval(
     modes: tuple[str, ...] = ("rag",),
     now: datetime | None = None,
     commit: str | None = None,
+    embedder: Any = None,
 ) -> EvalRun:
     now = now or datetime.now()
     run = EvalRun(ds.name, commit if commit is not None else commit_hash(), f"{now:%Y-%m-%d %H:%M}")
@@ -140,9 +143,9 @@ def run_eval(
                                                  for i in g.failing], "packages": g.packages}
                 lines += _grounding_md(g)
             elif suite == "retrieval":
-                r = retrieval.run(ds)
+                r = retrieval.run(ds, embedder)
                 run.suites[suite] = r.metrics()
-                run.detail[suite] = {"kit_entries": r.kit_entries, "kit_chars": r.kit_chars, "jobs": [
+                run.detail[suite] = {"embedder": r.embedder, "kit_entries": r.kit_entries, "kit_chars": r.kit_chars, "jobs": [
                     {"job": j.job, "labels": j.resolved, "unresolved": j.unresolved,
                      "found": j.found, "missed": j.missed, "kit_chars_in_prompt": j.chars} for j in r.jobs]}
                 lines += _retrieval_md(r)

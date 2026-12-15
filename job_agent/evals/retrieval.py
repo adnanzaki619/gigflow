@@ -10,11 +10,15 @@ Settings measured (k = entries):
   * `bm25`, `trigram`, `hybrid` at k = 40: what each ranker finds alone (search hits only);
   * `hybrid` at k = 10, 20, 40: how recall grows with k (search hits only);
   * `hybrid + always-on`: what the prompt really holds at k = 40 (hits plus the entries that are always shown).
+
+With an embedder (`--embedder`), settings of the dense ranker are added: `dense` alone, and `all` (BM25 + 3-gram +
+dense, one reciprocal rank fusion), at the same k, to compare with `hybrid` (BM25 + 3-gram) on the same labels.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from .. import propose, rag
 from .dataset import Dataset, Job, Spec
@@ -29,16 +33,24 @@ SETTINGS: tuple[tuple[str, str, int, bool], ...] = (
     ("hybrid k40", "hybrid", K, False),
     ("hybrid k40 + always-on (the prompt)", "hybrid", K, True),
 )
+DENSE_SETTINGS: tuple[tuple[str, str, int, bool], ...] = (
+    ("dense k40", "dense", K, False),
+    ("all k10", "all", 10, False),
+    ("all k20", "all", 20, False),
+    ("all k40", "all", K, False),
+    ("all k40 + always-on (the prompt)", "all", K, True),
+)
 PROMPT_SETTING = SETTINGS[-1][0]
+PROMPT_DENSE_SETTING = DENSE_SETTINGS[-1][0]
 WHOLE = "whole kit (baseline)"
 
 
-def build_index(ds: Dataset) -> rag.Index:
+def build_index(ds: Dataset, embedder: Any = None) -> rag.Index:
     kit = ds.kit_dir
     chunks = (rag.chunk_fact_bank(rag._read_kit(kit / rag.FACT_BANK))
               + rag.chunk_point_library(rag._read_kit(kit / rag.POINT_LIBRARY))
               + rag.chunk_bank(list(ds.bank)))
-    return rag.Index.build(chunks, {})
+    return rag.Index.build(chunks, {}, embedder)
 
 
 def query_for(job: Job) -> str:
@@ -68,6 +80,7 @@ class RetrievalResult:
     kit_chars: int = 0
     kit_entries: int = 0
     jobs: list[JobRecall] = field(default_factory=list)
+    embedder: str = ""  # name of the embedder of the dense settings; empty when they were not run
 
     def pooled(self, setting: str) -> float:
         total = sum(j.resolved for j in self.jobs)
@@ -80,7 +93,7 @@ class RetrievalResult:
         return sum(j.chars.get(setting, 0) for j in self.jobs) / len(self.jobs) / self.kit_chars
 
     def settings(self) -> list[str]:
-        return [WHOLE] + [s[0] for s in SETTINGS]
+        return [WHOLE] + [s[0] for s in SETTINGS] + ([s[0] for s in DENSE_SETTINGS] if self.embedder else [])
 
     def metrics(self) -> dict[str, float]:
         m = {"labels": float(sum(j.resolved for j in self.jobs)),
@@ -90,6 +103,11 @@ class RetrievalResult:
              "recall_hybrid_k40": self.pooled("hybrid k40"), "recall_bm25_k40": self.pooled("bm25 k40"),
              "recall_trigram_k40": self.pooled("trigram k40"),
              "recall_shown": self.pooled(PROMPT_SETTING), "kit_share_shown": self.share(PROMPT_SETTING)}
+        if self.embedder:
+            m.update({"recall_dense_k40": self.pooled("dense k40"), "recall_all_k10": self.pooled("all k10"),
+                      "recall_all_k20": self.pooled("all k20"), "recall_all_k40": self.pooled("all k40"),
+                      "recall_all_shown": self.pooled(PROMPT_DENSE_SETTING),
+                      "kit_share_all_shown": self.share(PROMPT_DENSE_SETTING)})
         return m
 
 
@@ -97,12 +115,14 @@ def _kit_chars(chunks: list[rag.Chunk]) -> int:
     return sum(len(c.shown()) for c in chunks if c.source != "answer-bank")
 
 
-def run(ds: Dataset) -> RetrievalResult:
-    index = build_index(ds)
+def run(ds: Dataset, embedder: Any = None) -> RetrievalResult:
+    index = build_index(ds, embedder)
     chunks = index.chunks
     by_key = {c.key: c for c in chunks}
     always = [c for c in chunks if c.always]
-    result = RetrievalResult(kit_chars=_kit_chars(chunks), kit_entries=sum(1 for c in chunks if c.source != "answer-bank"))
+    result = RetrievalResult(kit_chars=_kit_chars(chunks), kit_entries=sum(1 for c in chunks if c.source != "answer-bank"),
+                             embedder=embedder.name if embedder is not None else "")
+    settings = SETTINGS + (DENSE_SETTINGS if embedder is not None else ())
     for job in ds.jobs:
         if not job.relevant:
             continue
@@ -124,7 +144,7 @@ def run(ds: Dataset) -> RetrievalResult:
         everything = {c.key for c in chunks if c.source != "answer-bank"}
         score(WHOLE, everything, result.kit_chars)
         query = query_for(job)
-        for label, method, k, with_always in SETTINGS:
+        for label, method, k, with_always in settings:
             hits = [c for c, _ in index.search([(query, k)], k_total=k, method=method)]
             shown = {c.key: c for c in hits}
             if with_always:

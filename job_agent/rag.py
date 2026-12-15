@@ -11,8 +11,10 @@ Method, all local and without a network call:
   ("refactoring" and "refactor", "Kotlin" and "Kotlin-based").
 * The rankers are fused with reciprocal rank fusion. A query is a list of short queries (one per line of
   the post, one per question): the scores of the single queries are summed.
-* No embedding model: a sentence-embedding model needs a torch or ONNX runtime and a download of 80 MB or
-  more, so it is not "cheap and local" here. `embedder` is not part of this module on purpose.
+* Optional third ranker, dense: local sentence embeddings (`embed.py`, a light ONNX model, no torch). The query is cut
+  into short pieces (one per line or sentence of the post); a chunk scores the best cosine over the pieces. It joins
+  the other two in the same reciprocal rank fusion. Without the model (package or files missing) the index has no
+  vectors and everything works as before with BM25 + 3-gram.
 
 The index is a JSON file in the private data folder. It stores the hashes of the kit files and of the
 answer bank; when one of them changes, the next use rebuilds it.
@@ -31,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-INDEX_VERSION = 4  # change it when the chunker or the index format changes: old files are rebuilt
+INDEX_VERSION = 5  # change it when the chunker or the index format changes: old files are rebuilt
 INDEX_NAME = "rag-index.json"
 FACT_BANK = "FACT-BANK.md"
 POINT_LIBRARY = "POINT-LIBRARY.md"
@@ -252,17 +254,27 @@ class Index:
     _gram_vec: list[dict[str, float]] = field(default_factory=list, repr=False)
     _gram_idf: dict[str, float] = field(default_factory=dict, repr=False)
     _inverted: dict[str, list[int]] = field(default_factory=dict, repr=False)
+    vectors: list[list[float]] | None = None  # one unit vector per chunk, from the embedder named below
+    embedder_name: str = ""
+    embedder: Any = field(default=None, repr=False)  # at run time: the embedder that makes the query vectors
+
+    @property
+    def has_dense(self) -> bool:
+        return bool(self.vectors) and self.embedder is not None and self.embedder.name == self.embedder_name
 
     # --- building and storing ---------------------------------------------------------------
 
     @classmethod
-    def build(cls, chunks: list[Chunk], hashes: dict[str, str]) -> "Index":
+    def build(cls, chunks: list[Chunk], hashes: dict[str, str], embedder: Any = None) -> "Index":
         idx = cls(chunks, hashes)
         for c in chunks:
             terms = Counter(tokenize(c.search_text))
             idx.tf.append(dict(terms))
             idx.lengths.append(sum(terms.values()))
         idx._derive()
+        if embedder is not None and chunks:
+            idx.vectors = embedder.embed_documents([c.search_text for c in chunks])
+            idx.embedder_name, idx.embedder = embedder.name, embedder
         return idx
 
     def _derive(self) -> None:
@@ -288,10 +300,12 @@ class Index:
             "chunks": [[c.id, c.kind, c.source, c.pos, c.text, c.title, c.always] for c in self.chunks],
             "tf": self.tf,
             "lengths": self.lengths,
+            "embedder": self.embedder_name,
+            "vectors": [[round(x, 5) for x in v] for v in self.vectors] if self.vectors else None,
         }, ensure_ascii=True)
 
     @classmethod
-    def from_json(cls, raw: str) -> "Index | None":
+    def from_json(cls, raw: str, embedder: Any = None) -> "Index | None":
         try:
             d = json.loads(raw)
             if d["version"] != INDEX_VERSION:
@@ -300,6 +314,11 @@ class Index:
             idx = cls(chunks, dict(d["hashes"]), [dict(t) for t in d["tf"]], {}, list(d["lengths"]))
             if len(idx.tf) != len(chunks) or len(idx.lengths) != len(chunks):
                 return None
+            vectors = d.get("vectors")
+            if vectors and len(vectors) == len(chunks):
+                idx.vectors, idx.embedder_name = [list(v) for v in vectors], str(d.get("embedder", ""))
+                if embedder is not None and embedder.name == idx.embedder_name:
+                    idx.embedder = embedder
             idx._derive()
             return idx
         except (ValueError, KeyError, TypeError):
@@ -342,6 +361,27 @@ class Index:
                 scores[i] = s
         return sorted(scores.items(), key=lambda p: (-p[1], p[0]))
 
+    def dense(self, query: str, *, allowed: set[int] | None = None) -> list[tuple[int, float]]:
+        """Chunks ranked by the best cosine over the pieces of the query. Empty without vectors or embedder."""
+        if not self.has_dense:
+            return []
+        pieces = query_pieces(query)
+        if not pieces:
+            return []
+        qvecs = self.embedder.embed_queries(pieces)
+        scores: dict[int, float] = {}
+        try:
+            import numpy as np
+
+            sims = np.asarray(qvecs, dtype=float) @ np.asarray(self.vectors, dtype=float).T  # pieces x chunks
+            best = sims.max(axis=0)
+            scores = {i: float(best[i]) for i in range(len(self.chunks)) if allowed is None or i in allowed}
+        except ImportError:
+            for i, doc in enumerate(self.vectors or []):
+                if allowed is None or i in allowed:
+                    scores[i] = max(sum(a * b for a, b in zip(q, doc)) for q in qvecs)
+        return sorted(scores.items(), key=lambda p: (-p[1], p[0]))
+
     def search(
         self,
         queries: list[str | tuple[str, int]] | str,
@@ -353,7 +393,10 @@ class Index:
     ) -> list[tuple[Chunk, float]]:
         """Top `k_total` entries for a list of queries. Each query gives its best `k_each` of each ranker (a query
         can come as `(text, k)` with its own k); the reciprocal-rank scores of all queries are summed.
-        `method`: bm25, trigram or hybrid."""
+        `method`: bm25, trigram, dense, hybrid (BM25 + 3-gram), all (hybrid + dense; plain hybrid when the index has
+        no usable vectors) or auto (all when the dense ranker is available, else hybrid)."""
+        if method == "auto":
+            method = "all" if self.has_dense else "hybrid"
         if isinstance(queries, str):
             queries = [queries]
         allowed = {i for i, c in enumerate(self.chunks) if c.kind != "guide" and (kinds is None or c.kind in kinds)}
@@ -363,10 +406,12 @@ class Index:
             if not q.strip():
                 continue
             rankers = []
-            if method in ("bm25", "hybrid"):
+            if method in ("bm25", "hybrid", "all"):
                 rankers.append(self.bm25(q, allowed=allowed))
-            if method in ("trigram", "hybrid"):
+            if method in ("trigram", "hybrid", "all"):
                 rankers.append(self.trigram(q, allowed=allowed))
+            if method in ("dense", "all"):
+                rankers.append(self.dense(q, allowed=allowed))
             for ranked in rankers:
                 for rank, (i, _) in enumerate(ranked[:k], 1):
                     total[i] = total.get(i, 0.0) + 1.0 / (RRF_K + rank)
@@ -406,22 +451,24 @@ def _read_kit(path: Path) -> str:
         return ""
 
 
-def load_or_build(index_path: Path, kit_dir: Path, conn: sqlite3.Connection | None = None) -> tuple[Index, bool]:
-    """The index of the kit, rebuilt if a kit file or the answer bank changed. Returns (index, rebuilt)."""
+def load_or_build(index_path: Path, kit_dir: Path, conn: sqlite3.Connection | None = None,
+                  embedder: Any = None) -> tuple[Index, bool]:
+    """The index of the kit, rebuilt if a kit file or the answer bank changed (or, with an embedder, if the stored
+    vectors are from another embedder or missing). Returns (index, rebuilt)."""
     rows = _bank_rows(conn)
     hashes = kit_hashes(kit_dir, rows)
     index_path = Path(index_path)
     if index_path.is_file():
         try:
-            old = Index.from_json(index_path.read_text(encoding="utf-8"))
+            old = Index.from_json(index_path.read_text(encoding="utf-8"), embedder)
         except OSError:
             old = None
-        if old is not None and old.hashes == hashes:
+        if old is not None and old.hashes == hashes and (embedder is None or old.has_dense):
             return old, False
     chunks = (chunk_fact_bank(_read_kit(Path(kit_dir) / FACT_BANK))
               + chunk_point_library(_read_kit(Path(kit_dir) / POINT_LIBRARY))
               + chunk_bank(rows))
-    index = Index.build(chunks, hashes)
+    index = Index.build(chunks, hashes, embedder)
     try:
         index_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = index_path.with_name(index_path.name + ".tmp")
@@ -467,13 +514,14 @@ class Retriever:
     index_path: Path
     kit_dir: Path
     conn: sqlite3.Connection | None = None
-    method: str = "hybrid"
+    method: str = "auto"  # all (with the dense ranker) when the index has vectors and the embedder is there, else hybrid
+    embedder: Any = None
     _index: Index | None = field(default=None, repr=False)
     rebuilt: bool = False
 
     def index(self) -> Index:
         if self._index is None:
-            self._index, self.rebuilt = load_or_build(self.index_path, self.kit_dir, self.conn)
+            self._index, self.rebuilt = load_or_build(self.index_path, self.kit_dir, self.conn, self.embedder)
         return self._index
 
     def whole_kit_size(self) -> int:
@@ -512,3 +560,17 @@ def posting_queries(posting: str, extra: Iterable[str] = (), max_lines: int = 60
     for ln in lines:
         out.extend(s.strip() for s in re.split(r"(?<=[.;:])\s+", ln) if len(s.split()) >= 3)
     return out[: max_lines + len(extra)]
+
+
+def query_pieces(text: str, limit: int = 120) -> list[str]:
+    """Short pieces of a long query for the dense ranker: one per line, long lines cut into sentences. A model that
+    reads 512 tokens at most would cut the end of a long post (and the analysis items appended to it)."""
+    out: list[str] = []
+    for ln in _lines(text):
+        ln = ln.strip(" \t-*#>|")
+        if len(ln.split()) < 2:
+            continue
+        out.extend(p.strip() for p in re.split(r"(?<=[.;:])\s+", ln) if len(p.split()) >= 2)
+    if not out and text.strip():
+        out = [" ".join(text.split())]  # a short query ("Kotlin") is one piece
+    return out[:limit] if len(out) <= limit else out[: limit // 2] + out[-(limit - limit // 2):]
