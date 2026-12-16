@@ -1,4 +1,5 @@
-"""Rules that decide whether a found posting matches the targets: role, level, place and visa, clearance.
+"""Rules that decide whether a found posting matches the targets: excluded industries / employers, role, level,
+place and visa, clearance.
 
 Plain rules, no model call. They are deliberately generous where a text is unclear (the fit check judges the rest)
 and strict only where the post itself says no: a level outside the target, a security clearance, no sponsorship
@@ -9,8 +10,51 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Iterable
 
 from .sources import Found
+
+# --- excluded industries / employers -----------------------------------------------
+
+EXCLUDED = "excluded employer or industry"
+
+
+def _words(text: str) -> str:
+    return " " + " ".join(re.findall(r"[a-z0-9]+", (text or "").lower())) + " "
+
+
+@dataclass(frozen=True)
+class Exclusions:
+    """Employers the user does not apply to, by name or by industry (`[exclude]` of the discovery file).
+
+    A posting is excluded when its company name contains a listed employer as whole words, when the company is
+    tagged with a listed industry (`industry` of its company entry), or when the company name contains one of
+    `name_words` (for sources without a company entry, such as a "Who is hiring" thread). An excluded posting is
+    dropped before every other rule and never reaches the list.
+    """
+
+    companies: tuple[str, ...] = ()
+    industries: tuple[str, ...] = ()
+    name_words: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.companies or self.industries or self.name_words)
+
+    def match(self, company: str, industries: Iterable[str] = ()) -> str:
+        """Why the company is excluded ("" when it is not): the matching employer, industry or word."""
+        name = _words(company)
+        for employer in self.companies:
+            if _words(employer).strip() and _words(employer) in name:
+                return f"employer: {employer}"
+        listed = {_words(i) for i in self.industries}
+        for industry in industries:
+            if _words(industry) in listed:
+                return f"industry: {industry}"
+        for word in self.name_words:
+            if _words(word).strip() and _words(word) in name:
+                return f"industry: company name has '{word}'"
+        return ""
+
 
 # --- role ---------------------------------------------------------------------
 

@@ -312,6 +312,7 @@ class Target:
     sponsors: bool = False  # abroad: a post that says nothing about a visa is kept (the employer is known to sponsor)
     max_applications: int = 0
     window_days: int = 0
+    industries: tuple[str, ...] = ()  # the company's industries, matched against the excluded industries
 
 
 @dataclass

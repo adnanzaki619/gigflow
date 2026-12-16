@@ -4,7 +4,8 @@ already handled, rank them with the fit check, and write a Markdown job list.
 Steps:
 1. Read the boards of the companies in the discovery file (`discover.toml` in the private data folder; a made-up
    sample is `examples/discover-sample.toml`). See `sources.py` for the fetch rules (robots.txt, refusals).
-2. The rules of `filters.py`: role, level, place and visa, clearance.
+2. The rules of `filters.py`: excluded industries / employers (their boards are not read and their posts never
+   reach the list), role, level, place and visa, clearance.
 3. Skip postings that the tracker or the database already hold (applied, withdrawn, rejected, any stage).
 4. The fit check (one model call per posting, at most `fit_limit` new ones per run; earlier results are reused),
    then rank: fit (high, medium, low, not checked), then posting date (newer first).
@@ -49,10 +50,31 @@ class Config:
     fit_limit: int = 15
     a16z: bool = False  # mark companies of the a16z portfolio board ("startup / growth")
     hn: bool = False  # experimental: the newest Hacker News "Who is hiring" thread
+    exclude: filters.Exclusions = field(default_factory=filters.Exclusions)
+
+    def industries_of(self, company: str) -> tuple[str, ...]:
+        """The industries of a company entry with this name (for posts from shared sources)."""
+        for t in self.targets:
+            if norm(t.name) == norm(company):
+                return t.industries
+        return ()
+
+    def excluded(self, company: str, industries: Iterable[str] = ()) -> str:
+        return self.exclude.match(company, tuple(industries) or self.industries_of(company))
+
+
+def _strings(value, where: str) -> tuple[str, ...]:
+    """A string or a list of strings from the discovery file."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise DiscoverError(f"{where} must be a string or a list of strings")
+    return tuple(v.strip() for v in value if v.strip())
 
 
 def load_config(path: Path) -> Config:
-    """Companies (`[[company]]` with greenhouse / ashby / lever board names and `pages`) and `[rules]`."""
+    """Companies (`[[company]]` with greenhouse / ashby / lever board names and `pages`), `[rules]`, `[sources]` and
+    `[exclude]` (excluded industries / employers: `companies`, `industries`, `name_words`)."""
     try:
         with Path(path).open("rb") as f:
             data = tomllib.load(f)
@@ -71,6 +93,7 @@ def load_config(path: Path) -> Config:
             lever_region=str(item.get("lever_region", "")).strip(), pages=tuple(str(p) for p in pages),
             sponsors=bool(item.get("sponsors", False)), growth=str(item.get("growth", "")).strip(), max_applications=int(item.get("max_applications", 0)),
             window_days=int(item.get("window_days", 0)),
+            industries=_strings(item.get("industry", []), f"{path}: industry of company {n}"),
         )
         if not (target.greenhouse or target.ashby or target.lever or target.pages):
             raise DiscoverError(f"{path}: company {target.name} has no board and no page")
@@ -90,7 +113,16 @@ def load_config(path: Path) -> Config:
         pay_min_usd=int(raw.get("pay_min_usd", filters.Rules.pay_min_usd)),
     )
     extra = data.get("sources") or {}
-    return Config(targets, rules, int(raw.get("fit_limit", 15)), bool(extra.get("a16z", False)), bool(extra.get("hn", False)))
+    ex = data.get("exclude") or {}
+    if not isinstance(ex, dict):
+        raise DiscoverError(f"{path}: [exclude] must be a table")
+    exclude = filters.Exclusions(
+        companies=_strings(ex.get("companies", []), f"{path}: exclude.companies"),
+        industries=_strings(ex.get("industries", []), f"{path}: exclude.industries"),
+        name_words=_strings(ex.get("name_words", []), f"{path}: exclude.name_words"),
+    )
+    return Config(targets, rules, int(raw.get("fit_limit", 15)), bool(extra.get("a16z", False)), bool(extra.get("hn", False)),
+                  exclude)
 
 
 # --- what is already handled --------------------------------------------------------
@@ -336,6 +368,13 @@ class RunResult:
     fit_reused: int = 0
     fit_errors: list[str] = field(default_factory=list)
     notes: dict[str, str] = field(default_factory=dict)  # company -> limit note
+    excluded_companies: list[str] = field(default_factory=list)  # company entries of excluded employers: boards not read
+    excluded_listed: int = 0  # postings of older lists skipped by the re-check as excluded employers or industries
+
+    @property
+    def excluded(self) -> int:
+        """Postings dropped as excluded employers or industries (from boards that were read)."""
+        return sum(1 for l in self.leads if l.verdict.reason == filters.EXCLUDED)
 
     @property
     def found(self) -> int:
@@ -369,7 +408,15 @@ def run(
     closed = 0
     notes: dict[str, str] = {}
     seen_keys: set[str] = set()
+    excluded_companies: list[str] = []
     for target in targets + ([HN_TARGET] if config.hn and not wanted else []):
+        if target is not HN_TARGET and config.excluded(target.name, target.industries):
+            # An excluded employer: its board is not read, and its open leads of earlier runs are dropped.
+            progress(f"excluded: {target.name}")
+            excluded_companies.append(target.name)
+            with conn:
+                drop_company(conn, target.name, day)
+            continue
         progress(f"reading {target.name}")
         note = limit_note(target, known, today)
         if note:
@@ -382,7 +429,11 @@ def run(
                     continue
                 seen_keys.add(found.key)
                 keys.add(found.key)
-                verdict = filters.judge(found, config.rules, target.sponsors)
+                own = target.industries if norm(found.company) == norm(target.name) else ()
+                if config.excluded(found.company, own):
+                    verdict = filters.Verdict(False, filters.EXCLUDED)
+                else:
+                    verdict = filters.judge(found, config.rules, target.sponsors)
                 lead = Lead(found, verdict, known.match(found), blockers=list(verdict.blockers),
                             rank=config.rules.kind_rank(verdict.kind),
                             growth=marks.get(target.name, "") or (HN_MARK if target is HN_TARGET else ""))
@@ -401,7 +452,7 @@ def run(
             if lead.verdict.reason == REPEAT:
                 conn.execute("UPDATE leads SET stage = 'dropped', reason = ? WHERE key = ?", (REPEAT, lead.found.key))
     # Earlier fit results are reused; new ones up to the limit, the likely best first.
-    result = RunResult(leads, boards, closed, notes=notes)
+    result = RunResult(leads, boards, closed, notes=notes, excluded_companies=excluded_companies)
     kept = [l for l in leads if l.kept]
     mark_reposts(conn, kept)
     for lead in kept:
@@ -429,6 +480,13 @@ def run(
                 conn.execute("UPDATE leads SET fit = ?, variant = ?, fit_reason = ? WHERE key = ?",
                              (lead.fit, lead.variant, lead.fit_reason, lead.found.key))
     return result
+
+
+def drop_company(conn: sqlite3.Connection, company: str, today: str) -> int:
+    """Open leads of an excluded employer (from earlier runs or lists): stage `dropped`."""
+    return conn.execute("UPDATE leads SET stage = 'dropped', reason = ?, last_seen = ? "
+                        "WHERE company = ? COLLATE NOCASE AND stage IN ('new', 'kept')",
+                        (filters.EXCLUDED, today, company)).rowcount
 
 
 def mark_reposts(conn: sqlite3.Connection, kept: list[Lead]) -> None:
@@ -486,6 +544,10 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
         f"skipped by the rule pre-pass {len(skipped)} "
         f"({result.fit_checked} checked now, {result.fit_reused} from earlier runs).",
     ]
+    if result.excluded or result.excluded_companies or result.excluded_listed:
+        older = f", {result.excluded_listed} postings of older lists not re-checked" if result.excluded_listed else ""
+        lines.append(f"- Excluded employers or industries: {result.excluded} postings dropped, "
+                     f"{len(result.excluded_companies)} companies not read{older}.")
     if result.closed:
         lines.append(f"- Leads of earlier runs that left their board (stage `closed`): {result.closed}.")
     if result.fit_errors:

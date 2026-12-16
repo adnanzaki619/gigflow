@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import sources
 from .discover import Known, norm, url_ids
+from .filters import EXCLUDED
 from .sources import Fetcher
 
 OPEN, CLOSED, UNKNOWN = "open", "closed", "not checked"
@@ -146,7 +147,9 @@ def check(fetcher: Fetcher, item: Listed, greenhouse_boards: dict[str, str], cac
 
 
 def run(conn: sqlite3.Connection, fetcher: Fetcher, lists: list[Path], known: Known, greenhouse_boards: dict[str, str],
-        today: date | None = None, progress=lambda _: None) -> list[Checked]:
+        today: date | None = None, progress=lambda _: None, excluded=lambda company: "") -> list[Checked]:
+    """`excluded(company)` gives a reason for an excluded employer or industry: such a posting is not checked, not
+    listed, and its lead is dropped."""
     day = (today or date.today()).isoformat()
     cache: dict = {}
     seen: set[str] = set()
@@ -161,6 +164,11 @@ def run(conn: sqlite3.Connection, fetcher: Fetcher, lists: list[Path], known: Kn
             stage = stage.rstrip(")")
             if stage in APPLIED_STAGES:
                 continue  # applied: the tracker follows it
+            if excluded(item.company):
+                with conn:
+                    conn.execute("UPDATE leads SET stage = 'dropped', reason = ?, last_seen = ? WHERE key = ? "
+                                 "AND stage IN ('new', 'kept')", (EXCLUDED, day, f"list:{item.url}"))
+                continue
             progress(f"re-check: {item.company}, {item.title}")
             status, how = check(fetcher, item, greenhouse_boards, cache)
             results.append(Checked(item, status, how, row_id if label else ""))

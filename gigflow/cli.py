@@ -428,7 +428,16 @@ def cmd_discover(a: argparse.Namespace) -> int:
         if a.recheck:
             known = discover.load_known(conn, tracker_csv)
             boards = {discover.norm(t.name): t.greenhouse for t in config.targets if t.greenhouse}
-            checked = recheck.run(conn, fetcher, a.recheck, known, boards, today, progress=say)
+            skipped: list[str] = []
+
+            def excluded(company: str) -> str:
+                why = config.excluded(company)
+                if why:
+                    skipped.append(company)
+                return why
+
+            checked = recheck.run(conn, fetcher, a.recheck, known, boards, today, progress=say, excluded=excluded)
+            result.excluded_listed = len(skipped)
         out = a.out or s.job_search_root / "applications" / f"job-list-{today.isoformat()}.md"
         text = discover.render(result, today, checked)
         Path(out).write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
@@ -438,13 +447,17 @@ def cmd_discover(a: argparse.Namespace) -> int:
     kept = result.kept
     print(f"postings found: {result.found}; kept: {len(kept)}; high: {sum(1 for l in kept if l.fit == 'high')}; "
           f"fit checks now: {result.fit_checked}; requests: {fetcher.requests}")
+    if result.excluded or result.excluded_companies:
+        print(f"excluded employers or industries: {result.excluded} postings dropped, "
+              f"{len(result.excluded_companies)} companies not read")
     for b in result.boards:
         if b.error:
             print(f"board not read: {b.target.name} {b.source} {b.board}: {b.error}")
     for e in result.fit_errors:
         print(f"fit check failed: {e}")
     if checked is not None:
-        print(f"re-check: {len(checked)} postings, closed {sum(1 for c in checked if c.status == recheck.CLOSED)}")
+        print(f"re-check: {len(checked)} postings, closed {sum(1 for c in checked if c.status == recheck.CLOSED)}, "
+              f"excluded employers or industries skipped {len(skipped)}")
     print(f"list: {out}")
     return 0
 

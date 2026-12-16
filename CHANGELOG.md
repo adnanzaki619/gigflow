@@ -8,6 +8,11 @@ One entry per finished milestone, newest first.
   server name `gigflow`, settings `GIGFLOW_DATA`, `GIGFLOW_SEARCH_ROOT`, `GIGFLOW_CONFIG` and `~/.gigflow.toml`,
   database `gigflow.sqlite3`. The old names keep working when the new ones are not set, and `job-agent` stays as an
   alias of the command. Repository: github.com/adnanzaki619/gigflow.
+- Discovery: excluded industries / employers. `[exclude]` of the discovery file lists employers (whole words of the
+  company name), industries (matched against the `industry` of a company entry) and words in a company name (for
+  shared sources such as a "Who is hiring" thread). An excluded employer's board is not read, its open leads are
+  dropped, its posts never reach the list or the fit check, and older lists skip it in the re-check; the run summary
+  counts them.
 - Job discovery (M7, part): `job-agent discover` reads the public Greenhouse, Ashby and Lever board APIs and
   JSON-LD careers pages of the companies in a discovery file (robots.txt per RFC 9309 with Crawl-delay; HTTP
   401/403/429/451 respected, never retried); rules for role, level, place and visa sponsorship, clearance; dedupe

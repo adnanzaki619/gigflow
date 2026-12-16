@@ -11,8 +11,14 @@ priority = ["ai", "android"] # order of the kinds within one fit level and for t
 pay_min_cad = 110000        # pay is a flag, never a filter: a stated range whose top is below is marked
 pay_min_usd = 150000
 
+[exclude]                   # excluded industries / employers: their boards are not read and their posts never listed
+companies = ["Sample Widget Group"]          # employer names, matched as whole words in the company name
+industries = ["widget making"]               # matched against the `industry` of a company entry
+name_words = ["widgets"]                     # words in a company name (for posts from shared sources such as HN)
+
 [[company]]
 name = "Example Robotics"
+industry = "robotics"         # optional, one or a list: matched against the excluded industries
 growth = "Series B 2030"      # a startup / growth mark from a public source, shown in the list
 greenhouse = "examplerobotics"   # board name of boards-api.greenhouse.io
 sponsors = true                  # abroad: keep posts that do not mention a visa

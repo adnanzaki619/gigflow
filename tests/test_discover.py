@@ -487,3 +487,101 @@ def test_repost_is_marked(conn):
     discover.run(conn, config, fetcher({GH: gh_board((2, "Android Engineer", "Toronto", exp))}), today=TODAY)
     result = discover.run(conn, config, fetcher({GH: gh_board((2, "Android Engineer", "Toronto", exp))}), today=TODAY)
     assert any(b.startswith("reposted") for b in result.kept[0].blockers)
+
+
+# --- excluded industries / employers ------------------------------------------------------
+
+EXCLUDE = filters.Exclusions(companies=("Sample Widget Group", "Bigco"), industries=("widget making", "space tourism"),
+                             name_words=("widgets", "gizmos"))
+
+
+@pytest.mark.parametrize("company,industries,why", [
+    ("Sample Widget Group", (), "employer: Sample Widget Group"),
+    ("Bigco Government Products", (), "employer: Bigco"),  # the employer's name as whole words
+    ("Bigcorp Apps", (), ""),  # not a whole word
+    ("Acme", ("Space  Tourism",), "industry: Space  Tourism"),  # case and spacing do not matter
+    ("Acme", ("robotics", "widget making"), "industry: widget making"),
+    ("Acme", ("robotics",), ""),
+    ("Lucky Gizmos Inc.", (), "industry: company name has 'gizmos'"),
+    ("Widgetware", (), ""),
+])
+def test_exclusions_match(company, industries, why):
+    assert EXCLUDE.match(company, industries) == why
+    assert not filters.Exclusions() and filters.Exclusions().match("Sample Widget Group") == ""
+
+
+def test_exclusions_load_from_the_file(tmp_path):
+    path = tmp_path / "d.toml"
+    path.write_text('[exclude]\ncompanies = ["Bigco"]\nindustries = ["widget making"]\nname_words = "widgets"\n\n'
+                    '[[company]]\nname = "Acme"\ngreenhouse = "acme"\nindustry = ["robotics", "widget making"]\n\n'
+                    '[[company]]\nname = "Beta"\nlever = "beta"\nindustry = "robotics"\n', encoding="utf-8")
+    config = discover.load_config(path)
+    assert config.exclude == filters.Exclusions(("Bigco",), ("widget making",), ("widgets",))
+    assert config.targets[0].industries == ("robotics", "widget making") and config.targets[1].industries == ("robotics",)
+    assert config.excluded("Acme") == "industry: widget making" and config.excluded("Beta") == ""
+    path.write_text('[exclude]\ncompanies = [1]\n', encoding="utf-8")
+    with pytest.raises(discover.DiscoverError, match="exclude.companies"):
+        discover.load_config(path)
+    sample = discover.load_config(Path(__file__).resolve().parent.parent / "examples" / "discover-sample.toml")
+    assert sample.exclude.industries == ("widget making",) and sample.targets[0].industries == ("robotics",)
+
+
+def test_excluded_employers_are_not_read_and_never_listed(conn):
+    exp = "3+ years of professional experience."
+    pages = {GH: gh_board((1, "Android Engineer", "Toronto", exp)),
+             "https://boards-api.greenhouse.io/v1/boards/bigco/jobs?content=true": gh_board((2, "Android Engineer", "Toronto", exp)),
+             LEVER: [{"id": "3", "text": "Android Engineer", "hostedUrl": "https://jobs.lever.co/demo/3",
+                      "categories": {"location": "Toronto"}, "descriptionPlain": exp, "createdAt": 1904025600000}]}
+    config = discover.Config([Target("Acme", greenhouse="acme"), Target("Bigco", greenhouse="bigco"),
+                              Target("Demo", lever="demo", industries=("widget making",))], exclude=EXCLUDE)
+    # An open lead of an excluded employer from an earlier run is dropped.
+    conn.execute("INSERT INTO leads (key, source, board, company, title, url, stage, first_seen, last_seen) "
+                 "VALUES ('greenhouse:bigco:9', 'greenhouse', 'bigco', 'Bigco', 'Android Engineer', 'https://x.test/9', "
+                 "'kept', '2030-05-01', '2030-05-01')")
+    f = fetcher(pages)
+    calls = []
+    result = discover.run(conn, config, f, fit_fn=lambda x: calls.append(x.company) or ("high", "android", "ok", True, ""),
+                          today=TODAY)
+    assert [l.found.company for l in result.kept] == ["Acme"] and calls == ["Acme"]
+    assert result.excluded_companies == ["Bigco", "Demo"] and result.excluded == 0
+    assert not any("bigco" in u or "lever" in u for u in f.opener.calls)  # their boards are not read
+    assert conn.execute("SELECT stage, reason FROM leads WHERE key = 'greenhouse:bigco:9'").fetchone()[:] == ("dropped", filters.EXCLUDED)
+    text = discover.render(result, TODAY)
+    assert "- Excluded employers or industries: 0 postings dropped, 2 companies not read." in text
+    assert "Bigco" not in text and "Demo" not in text
+
+
+def test_excluded_posts_from_shared_sources_are_dropped_and_counted(conn, tmp_path):
+    exp = "<p>We build agents. 3+ years of professional experience.</p>"
+    pages = {sources.HN_SEARCH: {"hits": [{"title": "Ask HN: Who is hiring? (May 2030)", "objectID": "500"}]},
+             sources.HN_ITEM.format(id="500"): {"children": [
+                 {"id": 501, "text": f"Acme AI | AI Engineer | Toronto, ON{exp}"},
+                 {"id": 502, "text": f"Lucky Gizmos | AI Engineer | Toronto, ON{exp}"},
+                 {"id": 503, "text": f"Bigco | Android Engineer | Toronto, ON{exp}"},
+                 {"id": 504, "text": f"Spacely | AI Engineer | Toronto, ON{exp}"}]}}
+    # Spacely has a company entry tagged with an excluded industry: its board is not read, its HN post is dropped.
+    config = discover.Config([Target("Spacely", lever="spacely", industries=("space tourism",))], hn=True, exclude=EXCLUDE)
+    result = discover.run(conn, config, fetcher(pages), today=TODAY)
+    assert [l.found.company for l in result.kept] == ["Acme AI"]
+    assert result.excluded == 3 and result.excluded_companies == ["Spacely"]
+    stages = {r["company"]: (r["stage"], r["reason"]) for r in conn.execute("SELECT company, stage, reason FROM leads")}
+    assert stages["Bigco"] == ("dropped", filters.EXCLUDED)
+    result.excluded_listed = 2
+    text = discover.render(result, TODAY)
+    assert ("- Excluded employers or industries: 3 postings dropped, 1 companies not read, "
+            "2 postings of older lists not re-checked.") in text
+    assert f"- {filters.EXCLUDED}: 3" in text and "Gizmos" not in text
+
+
+def test_recheck_skips_excluded_employers(conn, tmp_path):
+    lst = tmp_path / "old.csv"
+    lst.write_text('"Company","Title","URL"\r\n"Bigco","Android Engineer","https://bigco.test/jobs/1234567"\r\n'
+                   '"Other","Developer","https://other.test/jobs/7654321"\r\n', encoding="utf-8")
+    conn.execute("INSERT INTO leads (key, source, company, title, url, stage, first_seen, last_seen) VALUES "
+                 "('list:https://bigco.test/jobs/1234567', 'list', 'Bigco', 'Android Engineer', "
+                 "'https://bigco.test/jobs/1234567', 'new', '2030-05-01', '2030-05-01')")
+    f = fetcher({"https://other.test/jobs/7654321": "<html><h1>Developer</h1><p>Apply now</p></html>"})
+    results = recheck.run(conn, f, [lst], discover.Known(), {}, TODAY, excluded=lambda c: EXCLUDE.match(c))
+    assert [r.item.company for r in results] == ["Other"]
+    assert not any("bigco" in u for u in f.opener.calls)
+    assert conn.execute("SELECT stage FROM leads WHERE company = 'Bigco'").fetchone()[0] == "dropped"
