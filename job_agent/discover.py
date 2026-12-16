@@ -1,0 +1,463 @@
+"""`job-agent discover`: find open postings on public job boards, keep those that match the targets, skip what is
+already handled, rank them with the fit check, and write a Markdown job list.
+
+Steps:
+1. Read the boards of the companies in the discovery file (`discover.toml` in the private data folder; a made-up
+   sample is `examples/discover-sample.toml`). See `sources.py` for the fetch rules (robots.txt, refusals).
+2. The rules of `filters.py`: role, level, place and visa, clearance.
+3. Skip postings that the tracker or the database already hold (applied, withdrawn, rejected, any stage).
+4. The fit check (one model call per posting, at most `fit_limit` new ones per run; earlier results are reused),
+   then rank: fit (high, medium, low, not checked), then posting date (newer first).
+5. Store every lead in the `leads` table; a lead that is gone from a board that was read completely is `closed`.
+
+No Review 1 package is prepared here: a lead becomes an application only through intake, on his pick.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import sqlite3
+import tomllib
+import urllib.parse
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Callable, Iterable
+
+from . import filters, sources
+from .sources import Found, Target
+
+FILE_NAME = "discover.toml"
+FIT_ORDER = {"high": 0, "medium": 1, "low": 2, "": 3}
+FULL_BOARDS = ("greenhouse", "ashby", "lever")  # these APIs list every open post: a missing post is closed
+OPEN_LEAD = ("new", "kept")
+DONE_STAGES = ("applied", "interview", "offer", "rejected", "withdrawn", "closed")
+
+
+class DiscoverError(Exception):
+    pass
+
+
+# --- the discovery file ------------------------------------------------------------
+
+@dataclass
+class Config:
+    targets: list[Target]
+    rules: filters.Rules = field(default_factory=filters.Rules)
+    fit_limit: int = 15
+
+
+def load_config(path: Path) -> Config:
+    """Companies (`[[company]]` with greenhouse / ashby / lever board names and `pages`) and `[rules]`."""
+    try:
+        with Path(path).open("rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise DiscoverError(f"Could not read {path}: {e}") from None
+    targets = []
+    for n, item in enumerate(data.get("company") or [], start=1):
+        if not isinstance(item, dict) or not str(item.get("name", "")).strip():
+            raise DiscoverError(f"{path}: company {n} has no name")
+        pages = item.get("pages") or []
+        if isinstance(pages, str):
+            pages = [pages]
+        target = Target(
+            name=str(item["name"]).strip(), greenhouse=str(item.get("greenhouse", "")).strip(),
+            ashby=str(item.get("ashby", "")).strip(), lever=str(item.get("lever", "")).strip(),
+            lever_region=str(item.get("lever_region", "")).strip(), pages=tuple(str(p) for p in pages),
+            sponsors=bool(item.get("sponsors", False)), max_applications=int(item.get("max_applications", 0)),
+            window_days=int(item.get("window_days", 0)),
+        )
+        if not (target.greenhouse or target.ashby or target.lever or target.pages):
+            raise DiscoverError(f"{path}: company {target.name} has no board and no page")
+        for url in target.pages:
+            if urllib.parse.urlsplit(url).scheme != "https":
+                raise DiscoverError(f"{path}: page of {target.name} is not an https link: {url}")
+        targets.append(target)
+    raw = data.get("rules") or {}
+    rules = filters.Rules(
+        roles=tuple(raw.get("roles", filters.Rules.roles)),
+        max_years=int(raw.get("max_years", filters.Rules.max_years)),
+        senior_max_years=int(raw.get("senior_max_years", filters.Rules.senior_max_years)),
+        associate_min_years=int(raw.get("associate_min_years", filters.Rules.associate_min_years)),
+        exclude_titles=str(raw.get("exclude_titles", "")),
+    )
+    return Config(targets, rules, int(raw.get("fit_limit", 15)))
+
+
+# --- what is already handled --------------------------------------------------------
+
+def norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+def url_ids(url: str) -> set[str]:
+    """Job ids in a link: UUIDs and digit runs of 6 or more (Greenhouse, Lever, iCIMS, Workday req numbers)."""
+    text = urllib.parse.unquote(url or "").lower()
+    ids = set(re.findall(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text))
+    ids |= set(re.findall(r"(?<![0-9a-f-])\d{6,}(?![0-9])", text))
+    return ids
+
+
+@dataclass
+class Known:
+    """Postings already in the tracker or the database."""
+
+    by_id: dict[str, str] = field(default_factory=dict)  # job id -> "<application id> (<stage>)"
+    by_title: dict[tuple[str, str], str] = field(default_factory=dict)
+    applied: list[tuple[str, str]] = field(default_factory=list)  # (company, applied on)
+
+    def add(self, app_id: str, company: str, title: str, url: str, stage: str, applied_on: str = "") -> None:
+        label = f"{app_id} ({stage or 'no stage'})"
+        for i in url_ids(url):
+            self.by_id.setdefault(i, label)
+        self.by_title.setdefault((norm(company), norm(title)), label)
+        if applied_on:
+            self.applied.append((company, applied_on))
+
+    def match(self, found: Found) -> str:
+        for i in url_ids(found.url) | ({found.job_id.lower()} if found.job_id else set()):
+            if i in self.by_id:
+                return self.by_id[i]
+        return self.by_title.get((norm(found.company), norm(found.title)), "")
+
+
+def load_known(conn: sqlite3.Connection, tracker_csv: Path | None) -> Known:
+    known = Known()
+    if tracker_csv and Path(tracker_csv).is_file():
+        text = Path(tracker_csv).read_bytes().decode("utf-8-sig", errors="replace")
+        for row in csv.DictReader(io.StringIO(text, newline="")):
+            known.add(row.get("ID", ""), row.get("Company", ""), row.get("Title", ""), row.get("URL", ""),
+                      row.get("Stage", ""), row.get("Applied on", ""))
+    for row in conn.execute("SELECT a.id, a.stage, a.applied_on, p.company, p.title, p.url "
+                            "FROM applications a JOIN postings p ON p.id = a.posting_id"):
+        known.add(row["id"], row["company"], row["title"], row["url"], row["stage"], row["applied_on"])
+    return known
+
+
+def limit_note(target: Target, known: Known, today: date) -> str:
+    """For a company with an application limit: how many are left in the window."""
+    if not target.max_applications or not target.window_days:
+        return ""
+    since = today - timedelta(days=target.window_days)
+    dates = sorted(d for c, d in known.applied if norm(c) == norm(target.name) and d >= since.isoformat())
+    left = target.max_applications - len(dates)
+    if left <= 0:
+        free = (date.fromisoformat(dates[0]) + timedelta(days=target.window_days)).isoformat()
+        return f"{target.name} limit reached ({target.max_applications} per {target.window_days} days) until {free}"
+    return f"{target.name} limit: {left} of {target.max_applications} applications left in {target.window_days} days"
+
+
+# --- leads -----------------------------------------------------------------------
+
+@dataclass
+class Lead:
+    found: Found
+    verdict: filters.Verdict
+    handled: str = ""  # tracker or database row that already holds it
+    fit: str = ""
+    variant: str = ""
+    fit_reason: str = ""
+    eligible: bool = True
+    first_seen: str = ""
+    blockers: list[str] = field(default_factory=list)
+
+    @property
+    def kept(self) -> bool:
+        return self.verdict.keep and not self.handled
+
+    def sort_key(self) -> tuple:
+        posted = self.found.posted or "0000-00-00"
+        return (0 if self.eligible else 1, FIT_ORDER.get(self.fit, 3), _neg_day(posted), self.verdict.tier,
+                self.found.company.lower(), self.found.title.lower())
+
+    def prescore(self) -> tuple:
+        """Order for the fit checks when the limit is below the number of leads: the likely best first."""
+        senior = any(b.startswith("Senior") for b in self.verdict.blockers)
+        kind = {"android": 0, "ai": 0, "ai (post text)": 1}.get(self.verdict.kind, 2)
+        return (self.verdict.tier, senior, kind, _neg_day(self.found.posted or "0000-00-00"))
+
+
+def _neg_day(day: str) -> int:
+    try:
+        return -date.fromisoformat(day).toordinal()
+    except ValueError:
+        return 0
+
+
+def save_lead(conn: sqlite3.Connection, lead: Lead, today: str) -> None:
+    f, v = lead.found, lead.verdict
+    stage = "handled" if lead.handled else ("kept" if v.keep else "dropped")
+    reason = f"in the tracker or database: {lead.handled}" if lead.handled else v.reason
+    conn.execute(
+        """INSERT INTO leads (key, source, board, company, title, url, location, remote_rule, level, posted, kind,
+             fit, variant, fit_reason, blockers, stage, reason, first_seen, last_seen)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET company=excluded.company, title=excluded.title, url=excluded.url,
+             location=excluded.location, remote_rule=excluded.remote_rule, level=excluded.level, posted=excluded.posted,
+             kind=excluded.kind, fit=CASE WHEN excluded.fit != '' THEN excluded.fit ELSE leads.fit END,
+             variant=CASE WHEN excluded.fit != '' THEN excluded.variant ELSE leads.variant END,
+             fit_reason=CASE WHEN excluded.fit != '' THEN excluded.fit_reason ELSE leads.fit_reason END,
+             blockers=excluded.blockers, stage=excluded.stage, reason=excluded.reason,
+             last_seen=excluded.last_seen, closed_on=''""",
+        (f.key, f.source, f.board, f.company, f.title, f.url, f.location, v.remote_rule, v.level, f.posted, v.kind,
+         lead.fit, lead.variant, lead.fit_reason, "; ".join(lead.blockers), stage, reason, today, today),
+    )
+
+
+def close_missing(conn: sqlite3.Connection, source: str, board: str, seen: set[str], today: str) -> int:
+    """Leads of a board that was read completely and that are not on it any more: stage `closed`."""
+    rows = conn.execute("SELECT key FROM leads WHERE source = ? AND board = ? AND stage IN ('new', 'kept', 'dropped')",
+                        (source, board)).fetchall()
+    gone = [r["key"] for r in rows if r["key"] not in seen]
+    conn.executemany("UPDATE leads SET stage = 'closed', reason = 'no longer on the board', closed_on = ? WHERE key = ?",
+                     [(today, k) for k in gone])
+    return len(gone)
+
+
+# --- the fit check ------------------------------------------------------------------
+
+FitFn = Callable[[Found], tuple[str, str, str, bool, str]]  # -> fit, variant, reason, eligible, eligibility reason
+
+
+def posting_text(found: Found) -> str:
+    return "\n".join([
+        f"- Company: {found.company}", f"- Title: {found.title}", f"- URL: {found.url}",
+        f"- Location and remote rule: {found.location or 'not stated'}{' (remote)' if found.remote else ''}",
+        f"- Posted: {found.posted or 'not stated'}", "", "## Text of the post", "", found.text.strip(),
+    ])
+
+
+def make_fit_fn(root: Path, brain, retriever=None) -> FitFn:
+    """The fit check of `fit.py` on the text of a found posting (no job folder, no tracker row)."""
+    from . import fit
+
+    def run(found: Found) -> tuple[str, str, str, bool, str]:
+        text = posting_text(found)
+        retrieved = retriever.retrieve([(text, fit.FIT_K)], k_total=fit.FIT_K) if retriever else None
+        report = fit.ask_report(brain, fit.build_prompt(root, text, retrieved))
+        return report.fit, report.variant, report.fit_reason, report.eligible, report.eligibility_reason
+
+    return run
+
+
+# --- the run ------------------------------------------------------------------------
+
+REPEAT = "repeat of the same post for another place"
+
+
+def base_title(title: str) -> str:
+    place = filters.title_place(title)
+    if place:
+        title = re.sub(r"\s*\([^)]*\)|\s[-\u2013\u2014|]\s+.*$", "", title)
+    return norm(title)
+
+
+def collapse_repeats(leads: list[Lead]) -> None:
+    """One post published once per city (same company, same title but the place): keep the best place, newest first."""
+    groups: dict[tuple[str, str], list[Lead]] = {}
+    for lead in leads:
+        if lead.kept:
+            groups.setdefault((norm(lead.found.company), base_title(lead.found.title)), []).append(lead)
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda l: (l.verdict.tier, _neg_day(l.found.posted or "0000-00-00")))
+        group[0].blockers.append(f"also posted for {len(group) - 1} other place(s)")
+        for lead in group[1:]:
+            lead.verdict = filters.Verdict(False, REPEAT, lead.verdict.kind)
+
+@dataclass
+class RunResult:
+    leads: list[Lead]
+    boards: list[sources.BoardResult]
+    closed: int = 0
+    fit_checked: int = 0
+    fit_reused: int = 0
+    fit_errors: list[str] = field(default_factory=list)
+    notes: dict[str, str] = field(default_factory=dict)  # company -> limit note
+
+    @property
+    def found(self) -> int:
+        return len(self.leads)
+
+    @property
+    def kept(self) -> list[Lead]:
+        return sorted((l for l in self.leads if l.kept), key=Lead.sort_key)
+
+
+def run(
+    conn: sqlite3.Connection,
+    config: Config,
+    fetcher: sources.Fetcher,
+    *,
+    tracker_csv: Path | None = None,
+    fit_fn: FitFn | None = None,
+    fit_limit: int | None = None,
+    today: date | None = None,
+    only: Iterable[str] = (),
+    progress: Callable[[str], None] = lambda _: None,
+) -> RunResult:
+    today = today or date.today()
+    day = today.isoformat()
+    wanted = {norm(x) for x in only}
+    targets = [t for t in config.targets if not wanted or norm(t.name) in wanted]
+    known = load_known(conn, tracker_csv)
+    leads: list[Lead] = []
+    boards: list[sources.BoardResult] = []
+    closed = 0
+    notes: dict[str, str] = {}
+    seen_keys: set[str] = set()
+    for target in targets:
+        progress(f"reading {target.name}")
+        note = limit_note(target, known, today)
+        if note:
+            notes[target.name] = note
+        for board in sources.read_target(fetcher, target):
+            boards.append(board)
+            keys = set()
+            for found in board.found:
+                if found.key in seen_keys:
+                    continue
+                seen_keys.add(found.key)
+                keys.add(found.key)
+                verdict = filters.judge(found, config.rules, target.sponsors)
+                lead = Lead(found, verdict, known.match(found), blockers=list(verdict.blockers))
+                if note and lead.kept:
+                    lead.blockers.append(note)
+                leads.append(lead)
+            with conn:
+                for lead in leads[-len(keys):] if keys else []:
+                    save_lead(conn, lead, day)
+                if not board.error and board.source in FULL_BOARDS:
+                    closed += close_missing(conn, board.source, board.board, keys, day)
+
+    collapse_repeats(leads)
+    with conn:
+        for lead in leads:
+            if lead.verdict.reason == REPEAT:
+                conn.execute("UPDATE leads SET stage = 'dropped', reason = ? WHERE key = ?", (REPEAT, lead.found.key))
+    # Earlier fit results are reused; new ones up to the limit, the likely best first.
+    result = RunResult(leads, boards, closed, notes=notes)
+    kept = [l for l in leads if l.kept]
+    for lead in kept:
+        row = conn.execute("SELECT fit, variant, fit_reason, first_seen FROM leads WHERE key = ?", (lead.found.key,)).fetchone()
+        if row:
+            lead.first_seen = row["first_seen"]
+            if row["fit"]:
+                lead.fit, lead.variant, lead.fit_reason = row["fit"], row["variant"], row["fit_reason"]
+                lead.eligible = not lead.fit_reason.startswith("NOT ELIGIBLE")
+                result.fit_reused += 1
+    limit = config.fit_limit if fit_limit is None else fit_limit
+    if fit_fn is not None:
+        for lead in sorted((l for l in kept if not l.fit), key=Lead.prescore)[: max(0, limit)]:
+            progress(f"fit check: {lead.found.company}, {lead.found.title}")
+            try:
+                fit, variant, reason, eligible, why = fit_fn(lead.found)
+            except Exception as e:  # one failed call must not lose the run
+                result.fit_errors.append(f"{lead.found.company}, {lead.found.title}: {e}")
+                continue
+            lead.fit, lead.variant, lead.eligible = fit, variant, eligible
+            lead.fit_reason = reason if eligible else f"NOT ELIGIBLE: {why} {reason}"
+            result.fit_checked += 1
+            with conn:
+                conn.execute("UPDATE leads SET fit = ?, variant = ?, fit_reason = ? WHERE key = ?",
+                             (lead.fit, lead.variant, lead.fit_reason, lead.found.key))
+    return result
+
+
+# --- the Markdown list ----------------------------------------------------------------
+
+def _cell(text: str) -> str:
+    return " ".join(str(text or "").replace("|", "/").split()) or "-"
+
+
+def _why(lead: Lead) -> str:
+    if lead.fit_reason:
+        return lead.fit_reason
+    return f"not fit-checked ({lead.verdict.kind} post)"
+
+
+def render(result: RunResult, today: date, recheck: list | None = None, title: str = "Job list",
+           max_unchecked: int = 40) -> str:
+    kept = result.kept
+    fits = {k: sum(1 for l in kept if l.fit == k) for k in ("high", "medium", "low")}
+    unchecked = sum(1 for l in kept if not l.fit)
+    reached = [b for b in result.boards if not b.error]
+    refused = [b for b in result.boards if b.refused]
+    failed = [b for b in result.boards if b.error and not b.refused]
+    handled = [l for l in result.leads if l.verdict.keep and l.handled]
+    lines = [
+        f"# {title}, {today.isoformat()}",
+        "",
+        "Made by `job-agent discover`. Research only: no application, no account, no form, no message. Every row was "
+        "open on the employer's public job board on this day. Ranked by fit (high, medium, low, not checked), then "
+        "posting date (newer first). The fit and the reason come from the fit check (the model); the place, level "
+        "and blockers come from rules over the text of the post: check them on the post.",
+        "",
+        "## Summary",
+        "",
+        f"- Boards read: {len(reached)} of {len(result.boards)} ({len({b.target.name for b in result.boards})} companies).",
+        f"- Postings found: {result.found}. Kept by the filters: {len(kept)}. Already in the tracker or database: {len(handled)}.",
+        f"- Fit: high {fits['high']}, medium {fits['medium']}, low {fits['low']}, not checked {unchecked} "
+        f"({result.fit_checked} checked now, {result.fit_reused} from earlier runs).",
+    ]
+    if result.closed:
+        lines.append(f"- Leads of earlier runs that left their board (stage `closed`): {result.closed}.")
+    if result.fit_errors:
+        lines.append(f"- Fit checks that failed: {len(result.fit_errors)} (listed at the end).")
+    checked = [l for l in kept if l.fit]
+    waiting = [l for l in kept if not l.fit]
+    lines += ["", "## Fit-checked", "",
+              "| # | Fit | Company | Title | Location / remote rule | Level | Posted | Link | Why | Blockers |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    for n, lead in enumerate(checked, start=1):
+        f, v = lead.found, lead.verdict
+        fit = lead.fit + ("" if lead.eligible else " (not eligible)")
+        lines.append(
+            f"| {n} | {fit} | {_cell(f.company)} | {_cell(f.title)} | {_cell(f.location)} / {_cell(v.remote_rule)} | "
+            f"{_cell(v.level)} | {f.posted or '-'} | [link]({f.url}) | {_cell(_why(lead))} | {_cell('; '.join(lead.blockers)) if lead.blockers else '-'} |"
+        )
+    if not checked:
+        lines.append("| - | - | - | none checked in this run | - | - | - | - | - | - |")
+    if waiting:
+        waiting.sort(key=Lead.prescore)
+        shown = waiting[:max_unchecked]
+        lines += ["", f"## Kept by the filters, not fit-checked yet ({len(waiting)}; the {len(shown)} most likely shown)", "",
+                  "Next runs check these first (the fit limit per run keeps the model calls small).", "",
+                  "| # | Company | Title | Location / remote rule | Level | Posted | Link | Kind | Blockers |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for n, lead in enumerate(shown, start=1):
+            f, v = lead.found, lead.verdict
+            lines.append(
+                f"| {n} | {_cell(f.company)} | {_cell(f.title)} | {_cell(f.location)} / {_cell(v.remote_rule)} | "
+                f"{_cell(v.level)} | {f.posted or '-'} | [link]({f.url}) | {v.kind} | {_cell('; '.join(lead.blockers)) if lead.blockers else '-'} |"
+            )
+    if result.notes:
+        lines += ["", "## Application limits", ""] + [f"- {n}" for n in result.notes.values()]
+    if handled:
+        lines += ["", "## Matched but already handled (skipped)", ""]
+        lines += [f"- {_cell(l.found.company)}, {_cell(l.found.title)}: {l.handled}" for l in handled]
+    drops: dict[str, int] = {}
+    for lead in result.leads:
+        if not lead.verdict.keep:
+            reason = lead.verdict.reason
+            if reason.startswith(("role", "level: Senior post asking", "level: asks")):
+                reason = reason.split(" asking")[0].split(" asks")[0].split(":")[0] + (": too many years" if "years" in reason else "")
+            drops[reason] = drops.get(reason, 0) + 1
+    if drops:
+        lines += ["", "## Dropped by the rules (counts)", ""]
+        lines += [f"- {reason}: {count}" for reason, count in sorted(drops.items(), key=lambda x: -x[1])]
+    if recheck:
+        from .recheck import render_section
+
+        lines += ["", *render_section(recheck)]
+    if refused or failed:
+        lines += ["", "## Boards not read", ""]
+        lines += [f"- {b.target.name} ({b.source} `{b.board}`): {'refused, respected' if b.refused else 'error'}: {b.error}"
+                  for b in refused + failed]
+    if result.fit_errors:
+        lines += ["", "## Fit checks that failed", ""] + [f"- {_cell(e)}" for e in result.fit_errors]
+    return "\n".join(lines) + "\n"

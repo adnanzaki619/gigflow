@@ -16,6 +16,7 @@ an answer must trace back to that kit.
 
 | Step | Command | What happens |
 | --- | --- | --- |
+| Discover | `job-agent discover` | Reads the public job-board APIs of Greenhouse, Ashby and Lever (and careers pages with schema.org `JobPosting` data) for the companies of a discovery file; keeps the posts that match the targets (role, level, place and visa, no clearance), skips what the tracker or database already holds, runs the fit check on the most likely ones (a limit per run, earlier results reused) and writes a ranked Markdown list. `--recheck <list>` checks older lists and marks closed posts. robots.txt and every refusal are respected. |
 | Intake | `job-agent intake <url>` | Saves the posting and makes a job folder and a database row. No model call. |
 | Fit | `job-agent fit <job>` | One model call: eligibility, best resume variant, fit, keyword table. |
 | Proposals | `job-agent propose <job>` | One model call proposes resume changes as exact old text, new text and source ids. Python then checks every change; no file is edited. |
@@ -113,6 +114,10 @@ has 44 entries):
 - **Embeddings gave no gain.** An optional local embedding ranker (`bge-small-en-v1.5` through
   `fastembed`, ONNX, no torch) is built in but off by default, because on my labelled jobs it
   did not beat BM25 + 3-gram. With a kit this small, lexical retrieval is enough.
+- **Discovery reads only open APIs and plain pages.** Greenhouse, Ashby and Lever boards, and pages with JSON-LD.
+  Workday, iCIMS, Amazon and Google careers sites are not searched (they need a browser or refuse scripted fetches);
+  the title and text rules are regular expressions, so a few posts slip through or are dropped wrongly, and the
+  fit check is the real filter.
 - **The form filler knows two boards.** Greenhouse and Ashby public forms. iCIMS (sign-in) and Workday are not
   filled; a widget it does not know is left to you and listed on the Review 2 card.
 - **Single user, single machine.** Windows and PowerShell are assumed by the build step; the
@@ -123,10 +128,10 @@ has 44 entries):
 ## Layout
 
 ```
-job_agent/        the package (cli, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
-examples/         sample profile and the made-up eval set
+job_agent/        the package (cli, sources, filters, discover, recheck, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
+examples/         sample profile, sample discovery file and the made-up eval set
 hooks/            git hooks of the privacy guard
-tests/            450 tests; the model is always stubbed (one browser test runs where Chrome and Playwright are)
+tests/            492 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
 .github/          CI: tests on Python 3.12 and 3.13, then the public eval suites
 ```
 

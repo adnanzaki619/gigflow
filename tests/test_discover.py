@@ -1,0 +1,388 @@
+"""job-agent discover: sources, filters, dedupe, ranking, re-check. No network: a fake opener answers every URL."""
+
+import io
+import json
+import urllib.error
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from job_agent import discover, filters, recheck, sources
+from job_agent.sources import Found, Target
+
+TODAY = date(2030, 5, 20)
+TRACKER_HEADER = ('"ID","Company","Title","URL","Location","Variant","Fit","Found on","Closes","Stage",'
+                  '"Proposal approved on","PDF approved on","Applied on","Result","Next action","Notes"')
+
+
+class Response:
+    def __init__(self, url, body):
+        self.url, self.body = url, body.encode("utf-8")
+        self.headers = self
+
+    def get_content_charset(self):
+        return "utf-8"
+
+    def geturl(self):
+        return self.url
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def opener(pages: dict):
+    """URL -> body (str, or a dict/list made JSON) or an int HTTP status. Unknown URLs are 404."""
+    calls = []
+
+    def open_(request, timeout=None):
+        url = request.full_url
+        calls.append(url)
+        value = pages.get(url, 404)
+        if isinstance(value, int):
+            raise urllib.error.HTTPError(url, value, "status", {}, io.BytesIO(b""))
+        return Response(url, value if isinstance(value, str) else json.dumps(value))
+
+    open_.calls = calls
+    return open_
+
+
+def fetcher(pages):
+    return sources.Fetcher(delay=0, opener=opener(pages), sleep=lambda s: None)
+
+
+def found(title="Android Engineer", location="Toronto, ON", text="You have 3+ years of experience building Android apps.",
+          company="Acme", remote=False, posted="2030-05-10", job_id="1", source="greenhouse", url=""):
+    return Found(source, "acme", job_id, company, title, url or f"https://example.test/jobs/{job_id}", (location,),
+                 remote, posted, text)
+
+
+GH = "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true"
+ASHBY = "https://api.ashbyhq.com/posting-api/job-board/sample"
+LEVER = "https://api.lever.co/v0/postings/demo?mode=json"
+
+
+def gh_board(*jobs):
+    return {"jobs": [
+        {"id": jid, "title": title, "location": {"name": loc}, "absolute_url": f"https://job-boards.greenhouse.io/acme/jobs/{jid}",
+         "first_published": "2030-05-01T10:00:00-04:00", "content": json.dumps(text)[1:-1].replace("<", "&lt;").replace(">", "&gt;")}
+        for jid, title, loc, text in jobs]}
+
+
+# --- filters ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("title,keep,reason", [
+    ("Android Engineer", True, ""),
+    ("Senior Android Engineer", True, ""),
+    ("Staff Android Engineer", False, "staff"),
+    ("Android Engineer Intern", False, "intern"),
+    ("New Grad Software Engineer, Android", False, "intern"),
+    ("Software Engineer I, Android", False, "intern"),
+    ("Sr Software Engineer I/II, Operational AI", True, ""),
+    ("Account Executive, AI", False, "role"),
+    ("Security Engineer, AI", False, "role"),
+    ("Machine Learning Engineer", False, "role"),
+    ("iOS Engineer", False, "role"),
+    ("Mobile Engineer (iOS and Android)", True, ""),
+    ("Forward Deployed Engineer", True, ""),
+])
+def test_titles(title, keep, reason):
+    v = filters.judge(found(title=title), filters.Rules())
+    assert v.keep is keep
+    assert reason in v.reason
+
+
+def test_years_rules():
+    rules = filters.Rules(max_years=4)
+    assert not filters.judge(found(text="5+ years of professional experience required."), rules).keep
+    senior = filters.judge(found(title="Senior Android Engineer", text="4+ years of experience building apps."), rules)
+    assert senior.keep and "Senior title (stretch)" in senior.blockers
+    assert not filters.judge(found(title="Senior Android Engineer", text="6+ years of industry experience."), rules).keep
+    assert not filters.judge(found(title="Associate Android Developer", text="1+ years of experience."), rules).keep
+    assert filters.judge(found(title="Associate Android Developer", text="2+ years of professional experience."), rules).keep
+    assert filters.years_asked("Founded 20 years ago. You have 3 years of experience.") == 3
+
+
+def test_ai_first_by_text():
+    text = "We are AI-first: you ship with coding agents like Claude Code and Cursor every day, and build LLM features."
+    v = filters.judge(found(title="Software Engineer, Product", text=text + " 3+ years of experience."), filters.Rules())
+    assert v.keep and v.kind == "ai (post text)"
+    assert not filters.judge(found(title="Software Engineer, Product", text="We build payments. 3+ years experience."),
+                             filters.Rules()).keep
+
+
+@pytest.mark.parametrize("location,text,sponsors,keep,rule", [
+    ("Toronto, ON", "", False, True, "Canada"),
+    ("Remote - Canada", "", False, True, "Remote (Canada)"),
+    ("Remote", "", False, True, "Remote (country not stated)"),
+    ("Remote - North America", "", False, True, "Remote (North America)"),
+    ("San Francisco, CA", "", False, False, ""),
+    ("San Francisco, CA", "", True, True, "United States, sponsorship not stated"),
+    ("San Francisco, CA", "Visa sponsorship is available for this role.", False, True, "United States, sponsorship stated"),
+    ("San Francisco, CA", "We are unable to sponsor visas.", True, False, ""),
+    ("London, UK", "Candidates must have the right to work in the UK.", True, False, ""),
+    ("Dubai, UAE", "We offer a relocation package.", False, True, "Middle East, relocation stated"),
+    ("New York; Toronto", "We do not sponsor visas.", False, True, "Canada"),
+])
+def test_places(location, text, sponsors, keep, rule):
+    v = filters.judge(found(location=location, text="3+ years of experience. " + text), filters.Rules(), sponsors)
+    assert v.keep is keep
+    if keep:
+        assert v.remote_rule == rule
+
+
+def test_place_in_title_wins():
+    v = filters.judge(found(title="AI Engineer - Munich, Germany", location="Remote", remote=True), filters.Rules())
+    assert not v.keep and v.reason.startswith("abroad")
+
+
+def test_clearance_and_blockers():
+    assert not filters.judge(found(text="Must hold an active Secret clearance. 3+ years experience."), filters.Rules()).keep
+    v = filters.judge(found(text="3+ years experience. Bilingual English and French is required. Canadian citizen."), filters.Rules())
+    assert v.keep and "French asked" in v.blockers and "Canadian citizenship or PR asked" in v.blockers
+
+
+# --- sources ------------------------------------------------------------------------
+
+def test_greenhouse_ashby_lever_and_page():
+    pages = {
+        GH: gh_board((11, "Android Engineer", "Toronto, ON", "<p>Build <b>Android</b> apps.</p>")),
+        ASHBY: {"jobs": [
+            {"id": "aaaaaaaa-1111-2222-3333-444444444444", "title": "AI Engineer", "location": "Remote",
+             "secondaryLocations": [{"location": "Toronto"}], "isRemote": True, "publishedAt": "2030-05-02T00:00:00Z",
+             "jobUrl": "https://jobs.ashbyhq.com/sample/aaaaaaaa-1111-2222-3333-444444444444", "descriptionPlain": "Agents."},
+            {"id": "hidden", "title": "Hidden", "isListed": False}]},
+        LEVER: [{"id": "bbbbbbbb-1111-2222-3333-444444444444", "text": "Mobile Developer",
+                 "categories": {"location": "Vancouver", "commitment": "Full-time"}, "createdAt": 1904000000000,
+                 "hostedUrl": "https://jobs.lever.co/demo/bbbbbbbb-1111-2222-3333-444444444444", "descriptionPlain": "Kotlin.",
+                 "lists": [{"text": "Requirements", "content": "<li>2+ years</li>"}]}],
+        "https://careers.placeholder.test/jobs": '<script type="application/ld+json">{"@context":"https://schema.org",'
+            '"@graph":[{"@type":"JobPosting","title":"Android Developer","datePosted":"2030-05-03",'
+            '"hiringOrganization":{"name":"Placeholder"},"jobLocation":{"address":{"addressLocality":"Ottawa",'
+            '"addressCountry":"CA"}},"description":"&lt;p&gt;Compose&lt;/p&gt;","url":"https://careers.placeholder.test/jobs/7"}]}</script>',
+    }
+    f = fetcher(pages)
+    gh = sources.greenhouse(f, "acme", "Acme")[0]
+    assert (gh.title, gh.location, gh.posted, gh.job_id) == ("Android Engineer", "Toronto, ON", "2030-05-01", "11")
+    assert "Build Android apps." in gh.text
+    ash = sources.ashby(f, "sample", "Sample")
+    assert len(ash) == 1 and ash[0].remote and ash[0].location == "Remote; Toronto" and ash[0].posted == "2030-05-02"
+    lev = sources.lever(f, "demo", "Demo")[0]
+    assert lev.employment == "Full-time" and "2+ years" in lev.text and lev.posted.startswith("2030")
+    pg = sources.page(f, "https://careers.placeholder.test/jobs")[0]
+    assert (pg.company, pg.title, pg.location, pg.text) == ("Placeholder", "Android Developer", "Ottawa, CA", "Compose")
+
+
+def test_robots_and_refusals_are_respected():
+    pages = {"https://a.test/robots.txt": "User-agent: *\nDisallow: /private/\n", "https://a.test/jobs": "ok",
+             "https://b.test/robots.txt": 503, "https://c.test/robots.txt": 401, "https://c.test/x": "fine",
+             "https://d.test/jobs": 403}
+    f = fetcher(pages)
+    assert f.get("https://a.test/jobs")[1] == "ok"
+    with pytest.raises(sources.Refused):
+        f.get("https://a.test/private/page")
+    with pytest.raises(sources.Refused):
+        f.get("https://b.test/jobs")  # robots.txt unreachable: no crawling
+    assert f.get("https://c.test/x")[1] == "fine"  # a 4xx on robots.txt: no robots file
+    with pytest.raises(sources.Refused):
+        f.get("https://d.test/jobs")
+    with pytest.raises(sources.Gone):
+        f.get("https://a.test/missing")
+    assert "https://a.test/private/page" not in f.opener.calls
+    assert f.opener.calls.count("https://d.test/jobs") == 1  # a refusal is not retried
+
+
+def test_crawl_delay_is_honoured():
+    waits = []
+    f = sources.Fetcher(delay=0, opener=opener({"https://e.test/robots.txt": "User-agent: *\nCrawl-delay: 5\n",
+                                                "https://e.test/1": "a", "https://e.test/2": "b"}), sleep=waits.append)
+    f.get("https://e.test/1")
+    f.get("https://e.test/2")
+    assert waits and max(waits) > 4
+
+
+def test_read_target_reports_a_refused_board():
+    results = sources.read_target(fetcher({GH: 403}), Target("Acme", greenhouse="acme"))
+    assert results[0].refused and "403" in results[0].error
+
+
+# --- config -----------------------------------------------------------------------
+
+def test_sample_config_loads():
+    config = discover.load_config(Path(__file__).resolve().parent.parent / "examples" / "discover-sample.toml")
+    assert [t.name for t in config.targets] == ["Example Robotics", "Sample Labs", "Demo Apps", "Placeholder Inc"]
+    assert config.targets[1].max_applications == 5 and config.rules.max_years == 5
+
+
+def test_config_errors(tmp_path):
+    bad = tmp_path / "d.toml"
+    bad.write_text('[[company]]\nname = "X"\n', encoding="utf-8")
+    with pytest.raises(discover.DiscoverError, match="no board"):
+        discover.load_config(bad)
+    bad.write_text('[[company]]\nname = "X"\npages = ["http://x.test"]\n', encoding="utf-8")
+    with pytest.raises(discover.DiscoverError, match="https"):
+        discover.load_config(bad)
+
+
+# --- the run ------------------------------------------------------------------------
+
+def tracker(tmp_path, *rows):
+    path = tmp_path / "tracker.csv"
+    lines = [TRACKER_HEADER] + ['"' + '","'.join(r) + '"' for r in rows]
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    return path
+
+
+def row(app_id, company, title, url, stage, applied=""):
+    return [app_id, company, title, url, "", "", "", "", "", stage, "", "", applied, "", "", ""]
+
+
+def test_run_filters_dedupes_ranks_and_stores(conn, tmp_path):
+    exp = "3+ years of professional experience."
+    pages = {GH: gh_board(
+        (11, "Android Engineer", "Toronto, ON", exp),
+        (12, "AI Engineer", "Remote - Canada", exp),
+        (13, "Android Engineer, Payments", "Vancouver, BC", exp),  # rejected before: skipped
+        (14, "Recruiter", "Toronto, ON", ""),
+        (15, "AI Engineer, Agents - London", "Remote", exp),  # place in title, no sponsor: dropped
+        (16, "Mobile Engineer - Toronto", "Toronto", exp),
+        (17, "Mobile Engineer - Montreal", "Montreal", exp),  # same post, another place
+    )}
+    trk = tracker(tmp_path, row("2030-01-01-acme-android-payments", "Acme", "Android Engineer, Payments",
+                                "https://job-boards.greenhouse.io/acme/jobs/13", "rejected"),
+                  row("2030-04-01-acme-other", "Acme", "Other", "https://x.test/1", "applied", "2030-04-01"))
+    config = discover.Config([Target("Acme", greenhouse="acme", max_applications=2, window_days=90)])
+    fits = {"11": ("high", "android", "Kotlin and Compose match."), "12": ("medium", "ai", "Agents match; Python gap."),
+            "16": ("low", "android", "React Native.")}
+    calls = []
+
+    def fit_fn(f):
+        calls.append(f.job_id)
+        fit, variant, reason = fits[f.job_id]
+        return fit, variant, reason, True, ""
+
+    result = discover.run(conn, config, fetcher(pages), tracker_csv=trk, fit_fn=fit_fn, today=TODAY)
+    assert result.found == 7
+    assert [l.found.job_id for l in result.kept] == ["11", "12", "16"]
+    assert [l.fit for l in result.kept] == ["high", "medium", "low"]
+    assert any("also posted for 1 other place" in b for b in result.kept[2].blockers)
+    assert "Acme limit: 1 of 2 applications left in 90 days" in result.notes["Acme"]
+    assert "13" not in calls and len(calls) == 3
+    stages = dict(conn.execute("SELECT board || ':' || substr(key, -2), stage FROM leads").fetchall())
+    assert stages["acme:13"] == "handled" and stages["acme:14"] == "dropped" and stages["acme:11"] == "kept"
+
+    # Second run: the fit results are reused (no new call); a post gone from the board is closed.
+    pages[GH] = gh_board((11, "Android Engineer", "Toronto, ON", exp), (12, "AI Engineer", "Remote - Canada", exp))
+    calls.clear()
+    again = discover.run(conn, config, fetcher(pages), tracker_csv=trk, fit_fn=fit_fn, today=TODAY)
+    assert calls == [] and again.fit_reused == 2 and again.closed >= 1
+    assert conn.execute("SELECT stage FROM leads WHERE key = 'greenhouse:acme:16'").fetchone()[0] == "closed"
+
+
+def test_fit_limit_prefers_likely_best_and_errors_do_not_stop(conn):
+    exp = "3+ years of professional experience."
+    pages = {GH: gh_board((1, "Senior Android Engineer", "Toronto", exp), (2, "Android Engineer", "Toronto", exp),
+                          (3, "Android Developer", "Remote", exp))}
+    seen = []
+
+    def fit_fn(f):
+        seen.append(f.job_id)
+        raise RuntimeError("model down")
+
+    result = discover.run(conn, discover.Config([Target("Acme", greenhouse="acme")]), fetcher(pages), fit_fn=fit_fn,
+                          fit_limit=2, today=TODAY)
+    assert seen == ["2", "1"]  # Canada before remote-unknown; within Canada, not senior first
+    assert len(result.fit_errors) == 2 and result.fit_checked == 0
+
+
+def test_not_eligible_goes_last(conn):
+    exp = "3+ years of professional experience."
+    pages = {GH: gh_board((1, "Android Engineer", "Toronto", exp), (2, "Android Developer", "Toronto", exp))}
+    answers = {"1": ("high", "android", "Fits.", False, "Needs a US work permit."), "2": ("low", "android", "Gaps.", True, "")}
+    result = discover.run(conn, discover.Config([Target("Acme", greenhouse="acme")]), fetcher(pages),
+                          fit_fn=lambda f: answers[f.job_id], today=TODAY)
+    assert [l.found.job_id for l in result.kept] == ["2", "1"]
+    assert result.kept[1].fit_reason.startswith("NOT ELIGIBLE")
+
+
+def test_render_markdown(conn):
+    pages = {GH: gh_board((1, "Android Engineer", "Toronto", "3+ years of experience."),
+                          (2, "Android Developer | Kotlin", "Toronto", "3+ years of experience."))}
+    result = discover.run(conn, discover.Config([Target("Acme", greenhouse="acme")]), fetcher(pages),
+                          fit_fn=lambda f: ("high", "android", "Match | strong.", True, ""), fit_limit=1, today=TODAY)
+    text = discover.render(result, TODAY)
+    assert text.startswith("# Job list, 2030-05-20")
+    assert "| 1 | high | Acme | Android Engineer |" in text
+    assert "Match / strong." in text  # a pipe in a reason cannot break the table
+    assert "not fit-checked yet (1" in text and "Android Developer / Kotlin" in text
+
+
+def test_known_matches_ids_in_any_link(conn, tmp_path):
+    trk = tracker(tmp_path, row("x", "Sample Labs", "Android Developer", "https://www.example.test/careers/job/android-developer_5550001234", "applied"))
+    known = discover.load_known(conn, trk)
+    assert known.match(found(job_id="5550001234", company="Other", title="Other"))
+    assert not known.match(found(job_id="999999999", company="Other", title="Other"))
+    assert known.match(found(job_id="5", company="sample labs", title="Android  Developer"))
+
+
+def test_limit_reached(tmp_path, conn):
+    trk = tracker(tmp_path, *[row(f"c{n}", "Demo Apps", f"T{n}", f"https://x.test/{n}", "applied", "2030-05-0" + str(n))
+                              for n in range(1, 6)])
+    note = discover.limit_note(Target("Demo Apps", ashby="demoapps", max_applications=5, window_days=90),
+                               discover.load_known(conn, trk), TODAY)
+    assert note == "Demo Apps limit reached (5 per 90 days) until 2030-07-30"
+
+
+# --- re-check -------------------------------------------------------------------------
+
+def test_read_lists(tmp_path):
+    csv_file = tmp_path / "list.csv"
+    csv_file.write_text('"ID","Company","Title","URL"\r\n"A1","Acme","Android Engineer","https://jobs.ashbyhq.com/acme/'
+                        'aaaaaaaa-1111-2222-3333-444444444444"\r\n"A2","Acme","None",""\r\n', encoding="utf-8")
+    md = tmp_path / "list.md"
+    md.write_text("# List\n\n| # | Company | Title | Link |\n|---|---|---|---|\n| 1 | Demo | Mobile Dev | [link](https://d.test/j/123456) |\n"
+                  "| 2 | Demo | No link | - |\n", encoding="utf-8")
+    assert [(x.company, x.url) for x in recheck.read_list(csv_file)] == [
+        ("Acme", "https://jobs.ashbyhq.com/acme/aaaaaaaa-1111-2222-3333-444444444444")]
+    assert [(x.company, x.title, x.url) for x in recheck.read_list(md)] == [("Demo", "Mobile Dev", "https://d.test/j/123456")]
+
+
+def test_recheck_marks_closed_and_skips_applied(conn, tmp_path):
+    uuid_open, uuid_gone = "aaaaaaaa-1111-2222-3333-444444444444", "cccccccc-1111-2222-3333-444444444444"
+    lst = tmp_path / "old.csv"
+    lines = ['"Company","Title","URL"',
+             f'"Sample","AI Engineer","https://jobs.ashbyhq.com/sample/{uuid_open}"',
+             f'"Sample","Android Engineer","https://jobs.ashbyhq.com/sample/{uuid_gone}"',
+             '"Acme","Android Engineer","https://acme.test/careers?gh_jid=4455667"',
+             '"Acme","Mobile Developer","https://job-boards.greenhouse.io/acme/jobs/7788990"',
+             '"Other","Developer","https://other.test/jobs/1234567"',
+             '"Other","Applied One","https://other.test/jobs/7654321"',
+             '"Blocked","Developer","https://blocked.test/jobs/2222222"']
+    lst.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    trk = tracker(tmp_path, row("2030-01-01-acme-mobile", "Acme", "Mobile Developer",
+                                "https://job-boards.greenhouse.io/acme/jobs/7788990", "withdrawn"),
+                  row("2030-01-02-other-applied", "Other", "Applied One", "https://other.test/jobs/7654321", "applied"))
+    from job_agent import tracker as trk_mod
+
+    trk_mod.import_csv(conn, trk)
+    conn.execute("UPDATE applications SET stage = 'proposal sent' WHERE id = '2030-01-01-acme-mobile'")
+    pages = {ASHBY: {"jobs": [{"id": uuid_open}]},
+             "https://boards-api.greenhouse.io/v1/boards/acme/jobs/4455667": {"id": 4455667},
+             "https://other.test/jobs/1234567": "<html><h1>Sorry, this job is no longer available</h1></html>",
+             "https://blocked.test/jobs/2222222": 403}
+    known = discover.load_known(conn, trk)
+    results = recheck.run(conn, fetcher(pages), [lst], known, {"acme": "acme"}, TODAY)
+    status = {r.item.title + "@" + r.item.company: r.status for r in results}
+    assert status == {"AI Engineer@Sample": "open", "Android Engineer@Sample": "closed", "Android Engineer@Acme": "open",
+                      "Mobile Developer@Acme": "closed", "Developer@Other": "closed", "Developer@Blocked": "not checked"}
+    assert conn.execute("SELECT stage FROM applications WHERE id = '2030-01-01-acme-mobile'").fetchone()[0] == "closed"
+    assert conn.execute("SELECT stage FROM applications WHERE id = '2030-01-02-other-applied'").fetchone()[0] == "applied"
+    lines = recheck.render_section(results)
+    assert "- `2030-01-01-acme-mobile`" in lines
+    assert conn.execute("SELECT count(*) FROM leads WHERE source = 'list' AND stage = 'closed'").fetchone()[0] == 3

@@ -397,6 +397,58 @@ def cmd_serve(a: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_discover(a: argparse.Namespace) -> int:
+    """Read the public job boards of the discovery file, filter, skip what is handled, rank, write the list."""
+    from datetime import date
+
+    from . import discover, recheck, sources
+
+    try:
+        s = load_settings()
+        if s.job_search_root is None or s.data_dir is None:
+            raise ConfigError("discover needs the private data folder and the job search folder.")
+        config_path = a.config or s.data_dir / discover.FILE_NAME
+        if not config_path.is_file():
+            raise ConfigError(f"No discovery file: {config_path} (a sample is examples/discover-sample.toml).")
+        config = discover.load_config(config_path)
+        conn = db.connect(s.db_path)
+        tracker_csv = s.job_search_root / "applications" / "tracker.csv"
+        fetcher = sources.Fetcher(delay=a.delay)
+        fit_fn = None
+        if not a.no_fit:
+            brain = ClaudeCodeBrain()
+            if not brain.available():
+                raise ConfigError("The Claude Code CLI is not on PATH: run with --no-fit, or install it.")
+            fit_fn = discover.make_fit_fn(s.job_search_root, brain, _retriever(s, conn, a))
+        today = date.today()
+        say = (lambda m: print(m, flush=True)) if a.verbose else (lambda _: None)
+        result = discover.run(conn, config, fetcher, tracker_csv=tracker_csv, fit_fn=fit_fn, fit_limit=a.fit_limit,
+                              today=today, only=a.company, progress=say)
+        checked = None
+        if a.recheck:
+            known = discover.load_known(conn, tracker_csv)
+            boards = {discover.norm(t.name): t.greenhouse for t in config.targets if t.greenhouse}
+            checked = recheck.run(conn, fetcher, a.recheck, known, boards, today, progress=say)
+        out = a.out or s.job_search_root / "applications" / f"job-list-{today.isoformat()}.md"
+        text = discover.render(result, today, checked)
+        Path(out).write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    except (ConfigError, discover.DiscoverError, OSError) as e:
+        print(f"discover: ERROR {e}")
+        return 1
+    kept = result.kept
+    print(f"postings found: {result.found}; kept: {len(kept)}; high: {sum(1 for l in kept if l.fit == 'high')}; "
+          f"fit checks now: {result.fit_checked}; requests: {fetcher.requests}")
+    for b in result.boards:
+        if b.error:
+            print(f"board not read: {b.target.name} {b.source} {b.board}: {b.error}")
+    for e in result.fit_errors:
+        print(f"fit check failed: {e}")
+    if checked is not None:
+        print(f"re-check: {len(checked)} postings, closed {sum(1 for c in checked if c.status == recheck.CLOSED)}")
+    print(f"list: {out}")
+    return 0
+
+
 def cmd_import_tracker(a: argparse.Namespace) -> int:
     n = tracker.import_csv(_conn(), a.csv)
     print(f"imported {n} rows")
@@ -536,6 +588,19 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--require-token", action="store_true", help="ask for the access token on loopback too")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("discover", help="find open postings on public job boards, filter, rank and write a job list")
+    s.add_argument("--config", type=Path, help="discovery file (default: discover.toml in the private data folder)")
+    s.add_argument("--out", type=Path, help="the Markdown list (default: applications/job-list-<today>.md)")
+    s.add_argument("--fit-limit", type=int, default=None, help="new fit checks in this run (default: fit_limit of the file, 15)")
+    s.add_argument("--no-fit", action="store_true", help="no model call: the list is ranked by date only")
+    s.add_argument("--company", action="append", default=[], help="only this company (repeatable)")
+    s.add_argument("--recheck", action="append", type=Path, default=[],
+                   help="an older job list (CSV or Markdown) whose postings are checked again (repeatable)")
+    s.add_argument("--delay", type=float, default=1.0, help="seconds between two requests to the same host")
+    s.add_argument("--verbose", action="store_true", help="print each step")
+    s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
+    s.add_argument("--embeddings", action="store_true", help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_discover)
     s = sub.add_parser("import-tracker", help="import a tracker CSV into the database")
     s.add_argument("csv", type=Path)
     s.set_defaults(fn=cmd_import_tracker)

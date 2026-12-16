@@ -21,7 +21,7 @@ STAGES = (
     "closed",
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _stage_list = ", ".join(f"'{s}'" for s in STAGES)
 
@@ -71,7 +71,33 @@ CREATE TABLE IF NOT EXISTS events (
     detail          TEXT NOT NULL DEFAULT ''
 );
 
+-- Postings found by `job-agent discover` (and the re-check of old job lists). Not applications:
+-- a lead becomes an application only through intake, on his pick.
+CREATE TABLE IF NOT EXISTS leads (
+    key          TEXT PRIMARY KEY,          -- source:board:job id, or list:<url>
+    source       TEXT NOT NULL,             -- greenhouse, ashby, lever, page, list
+    board        TEXT NOT NULL DEFAULT '',
+    company      TEXT NOT NULL DEFAULT '',
+    title        TEXT NOT NULL DEFAULT '',
+    url          TEXT NOT NULL DEFAULT '',
+    location     TEXT NOT NULL DEFAULT '',
+    remote_rule  TEXT NOT NULL DEFAULT '',
+    level        TEXT NOT NULL DEFAULT '',
+    posted       TEXT NOT NULL DEFAULT '',
+    kind         TEXT NOT NULL DEFAULT '',
+    fit          TEXT NOT NULL DEFAULT '',
+    variant      TEXT NOT NULL DEFAULT '',
+    fit_reason   TEXT NOT NULL DEFAULT '',
+    blockers     TEXT NOT NULL DEFAULT '',
+    stage        TEXT NOT NULL DEFAULT 'new' CHECK (stage IN ('new', 'kept', 'dropped', 'handled', 'closed')),
+    reason       TEXT NOT NULL DEFAULT '',  -- why dropped, handled or closed
+    first_seen   TEXT NOT NULL DEFAULT '',
+    last_seen    TEXT NOT NULL DEFAULT '',
+    closed_on    TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_applications_stage ON applications(stage);
+CREATE INDEX IF NOT EXISTS idx_leads_board ON leads(source, board);
 CREATE INDEX IF NOT EXISTS idx_events_application ON events(application_id);
 """
 

@@ -1,0 +1,28 @@
+# Sample discovery file for `job-agent discover` (made-up companies and board names).
+# The real file lives in the private data folder as discover.toml.
+
+[rules]
+roles = ["android", "ai"]   # android: Android / mobile titles; ai: AI-first titles, or a software post whose text is AI-first
+max_years = 5               # a post that asks for more years is above the target level
+senior_max_years = 4        # a "Senior" post that asks for this or less is kept as a stretch
+associate_min_years = 2     # an "Associate" title is kept only when the post asks for this or more
+fit_limit = 15              # new fit checks (model calls) per run; earlier results are reused
+
+[[company]]
+name = "Example Robotics"
+greenhouse = "examplerobotics"   # board name of boards-api.greenhouse.io
+sponsors = true                  # abroad: keep posts that do not mention a visa
+
+[[company]]
+name = "Sample Labs"
+ashby = "samplelabs"             # board name of api.ashbyhq.com/posting-api/job-board/<name>
+max_applications = 5             # the employer's own limit: the list shows how many are left
+window_days = 90
+
+[[company]]
+name = "Demo Apps"
+lever = "demoapps"               # api.lever.co/v0/postings/<name>; add lever_region = "eu" for the EU host
+
+[[company]]
+name = "Placeholder Inc"
+pages = ["https://careers.placeholder.example/jobs"]   # a careers page with schema.org JobPosting data

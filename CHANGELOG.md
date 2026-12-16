@@ -4,6 +4,13 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Job discovery (M7, part): `job-agent discover` reads the public Greenhouse, Ashby and Lever board APIs and
+  JSON-LD careers pages of the companies in a discovery file (robots.txt per RFC 9309 with Crawl-delay; HTTP
+  401/403/429/451 respected, never retried); rules for role, level, place and visa sponsorship, clearance; dedupe
+  against the tracker and the database; one post per city collapsed; employer application limits shown; fit check
+  on the likely best posts with a limit per run and earlier results reused; ranked Markdown list. New `leads` table:
+  a lead gone from a fully read board is `closed`. `--recheck` checks older job lists (CSV or Markdown) and sets
+  closed ones to `closed`.
 - Form filler (M4): `job-agent fill` fills Greenhouse and Ashby forms in the installed Chrome (Playwright, dedicated
   profile) and stops at the file picker, consent boxes, CAPTCHA, sign-in and account walls, undecided required
   fields and Submit, which it never clicks. Review 2 card: screenshots, field-by-field check, files to attach,
