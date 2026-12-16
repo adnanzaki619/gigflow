@@ -25,7 +25,7 @@ from typing import Any
 
 from . import fit, formanswers, propose
 from .brain import Brain
-from .build import BuildError, BuildResult, Runner, explain_overflow, run_build, run_tool
+from .build import BuildError, BuildResult, Runner, explain_overflow, line_counts, run_build, run_tool
 from .db import add_event
 from .fit import JOB_ID, FitError, _read, _tracker_rows, ensure_application
 from .resumeedit import EditError, apply_changes
@@ -361,7 +361,7 @@ def run_prepare(
         else:
             steps.append("answers: kept")
         answers = _read_json(answers_json)
-        build = build_preview(root, folder, app_id, proposal, now, runner)
+        build = build_preview(root, folder, app_id, proposal, now, runner, messages)
         steps.append("preview: " + ("READY" if build.ready else "NOT READY"))
 
     with conn:
@@ -378,7 +378,9 @@ def run_prepare(
 
 
 def build_preview(root: Path, folder: Path, app_id: str, proposal: dict[str, Any], now: datetime,
-                  runner: Runner | None) -> BuildResult:
+                  runner: Runner | None, messages: list[str] | None = None) -> BuildResult:
+    """Build the preview with every offered change. A change that makes its line take more lines on the page is
+    rejected first (moved to the "rejected" list of proposal.json, not offered): the page has no room for growth."""
     variant = proposal.get("variant", "")
     if variant not in ("android", "software", "ai"):
         raise ReviewError("proposal.json has no variant.")
@@ -386,18 +388,62 @@ def build_preview(root: Path, folder: Path, app_id: str, proposal: dict[str, Any
     preview = _fresh_preview(folder)
     (preview / "resume.md").write_bytes(applied.text.encode("utf-8"))
     (preview / "variant.txt").write_bytes(variant.encode("utf-8"))
+    (preview / "base.md").write_bytes(base_text.encode("utf-8"))
+    prefix = f"applications\\jobs\\{app_id}\\{PREVIEW}"
+    grown = growing_changes(root, prefix, applied.old_lines, applied.new_lines, runner)
+    if grown:
+        shown = reject_changes(folder / "proposal.json", proposal, grown)
+        if messages is not None:
+            messages.append("Rejected because they add a line to the page: " + "; ".join(shown) + ".")
+        base_text, applied = _make_draft(root, folder, app_id, variant, proposal, now)
+        (preview / "resume.md").write_bytes(applied.text.encode("utf-8"))
     rel = f"{app_id}\\{PREVIEW}"
     try:
         build = run_build(root, rel, runner)
         if not build.ready:
-            (preview / "base.md").write_bytes(base_text.encode("utf-8"))
-            prefix = f"applications\\jobs\\{app_id}\\{PREVIEW}"
             explain_overflow(root, build, base_rel=f"{prefix}\\base.md", draft_rel=f"{prefix}\\resume.md",
                              out_rel=f"{prefix}\\explain", old_lines=applied.old_lines,
                              new_lines=applied.new_lines, runner=runner)
     except BuildError as e:
         build = BuildResult(ready=False, problems=[str(e)])
     return build
+
+
+def growing_changes(root: Path, prefix: str, old_lines: dict[int, int], new_lines: dict[int, int],
+                    runner: Runner | None) -> dict[int, tuple[int, int]]:
+    """{change number: (page lines before, after)} for each change whose text takes more lines on the page.
+
+    The line counts come from the build tool (`build-resume.ps1 -Detail`), so they are the lines of the real PDF.
+    If the tool gives no detail, nothing is rejected (the full build still checks the page)."""
+    try:
+        before = line_counts(root, f"{prefix}\\base.md", f"{prefix}\\lines\\base", runner)
+        after = line_counts(root, f"{prefix}\\resume.md", f"{prefix}\\lines\\draft", runner)
+    except BuildError:
+        return {}
+    grown = {}
+    for number, line in new_lines.items():
+        old, new = before.get(old_lines.get(number, -1)), after.get(line)
+        if old and new and new[1] > old[1]:
+            grown[number] = (old[1], new[1])
+    return grown
+
+
+def reject_changes(path: Path, proposal: dict[str, Any], grown: dict[int, tuple[int, int]]) -> list[str]:
+    """Move the changes of `grown` (numbers from 1) from "changes" to "rejected", in the dict and in the file.
+    Returns a short text for each."""
+    keep, out, shown = [], [], []
+    for n, c in enumerate(proposal.get("changes", []), 1):
+        if n in grown:
+            old, new = grown[n]
+            out.append({**c, "rejected": [*c.get("rejected", []),
+                                          f"adds a line to the page ({old} to {new} lines): the page has no room"]})
+            shown.append(f"{c.get('where') or c.get('kind', '?')} ({old} to {new} lines)")
+        else:
+            keep.append(c)
+    proposal["changes"] = keep
+    proposal["rejected"] = [*proposal.get("rejected", []), *out]
+    _write_json(path, proposal)
+    return shown
 
 
 # --- approve -----------------------------------------------------------------------------------

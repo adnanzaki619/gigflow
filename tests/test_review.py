@@ -351,7 +351,11 @@ def test_prepare_does_not_touch_the_real_resume_and_builds_a_draft_with_app_comm
     draft = (jobfile(root, "preview") / "resume.md").read_text(encoding="utf-8")
     assert draft.count("<!-- APP:") == 2 and "proposed 2026-01-15 10:05 -->" in draft
     assert "- " + NEW_POINT in draft and "- " + NEW_SKILLS in draft
-    assert ps.calls == [("build-application.ps1", ["-Id", f"{APP_ID}\\preview"])]
+    prefix = f"applications\\jobs\\{APP_ID}\\preview"
+    assert ps.calls == [  # the line counts of the base and the draft, then the build
+        ("build-resume.ps1", ["-Source", f"{prefix}\\base.md", "-OutDir", f"{prefix}\\lines\\base", "-Detail"]),
+        ("build-resume.ps1", ["-Source", f"{prefix}\\resume.md", "-OutDir", f"{prefix}\\lines\\draft", "-Detail"]),
+        ("build-application.ps1", ["-Id", f"{APP_ID}\\preview"])]
 
 
 def test_prepare_keeps_the_stage_and_logs_an_event(conn, root, ps):
@@ -361,17 +365,30 @@ def test_prepare_keeps_the_stage_and_logs_an_event(conn, root, ps):
     assert conn.execute("SELECT detail FROM events WHERE kind = 'review1'").fetchone()[0].startswith("fit: ran")
 
 
-def test_prepare_not_ready_names_the_change_that_adds_a_line_and_cuts_nothing(conn, root, ps):
+def test_a_change_that_adds_a_line_is_rejected_before_the_preview(conn, root, ps):
     long_new = NEW_POINT + " TOO LONG"
     result, _ = prepare(conn, root, ps, FIT_REPLY, propose_reply(change(new=long_new), SKILLS), draft_reply())
+    assert result.build.ready and [c["where"] for c in result.data["changes"]] == ["Skills line 1"]
+    rejected = result.data["rejected"]
+    assert rejected[0]["new"] == long_new and "adds a line to the page (1 to 2 lines)" in rejected[0]["rejected"][0]
+    proposal = json.loads(jobfile(root, "proposal.json").read_text(encoding="utf-8"))
+    assert [c["where"] for c in proposal["changes"]] == ["Skills line 1"] and proposal["rejected"][0]["new"] == long_new
+    assert long_new not in (root / "applications" / "jobs" / APP_ID / "preview" / "resume.md").read_text(encoding="utf-8")
+    assert any("add a line to the page" in m for m in result.messages)
+    md = result.review_md.read_text(encoding="utf-8")
+    assert "Rejected by the checks" in md and "1 to 2 lines" in md
+
+
+def test_prepare_not_ready_explains_and_cuts_nothing_when_no_change_grows(conn, root, ps):
+    # The base itself is too long for the fake build: no single change adds a line, nothing is cut.
+    base = root / "resumes" / "src" / "android.md"
+    base.write_text(RESUME.replace("Wrote Python tools.", "Wrote Python tools. TOO LONG"), encoding="utf-8")
+    result, _ = prepare(conn, root, ps)
     b = result.build
     assert not b.ready and "the PDF does not have exactly 1 page" in b.problems
-    assert b.adds_lines == [1] and "Change 1 makes a line longer" in b.explanation
-    md = result.review_md.read_text(encoding="utf-8")
-    assert "NOT READY" in md and "the PDF does not have exactly 1 page" in md and "ADDS A LINE" in md
-    assert long_new in md  # nothing is cut or changed
+    assert b.adds_lines == [] and "No single change adds a line" in b.explanation
+    assert len(result.data["changes"]) == 2
     assert result.data["build"]["ready"] is False and result.data["answers"][2]["answer"].startswith("(no PDF")
-    assert ("build-resume.ps1" in [c[0] for c in ps.calls])
 
 
 def test_not_eligible_stops_before_propose_and_answers(conn, root, ps):
@@ -501,7 +518,9 @@ def test_approve_is_refused_before_prepare_and_after_approval(conn, root, ps):
 
 
 def test_approve_with_a_failing_build_restores_resume_and_keeps_the_stage(conn, root, ps):
-    prepare(conn, root, ps, FIT_REPLY, propose_reply(change(new=NEW_POINT + " TOO LONG"), SKILLS), draft_reply())
+    prepare(conn, root, ps)
+    path = jobfile(root, "proposal.json")  # a change that grew after the preview (edited by hand)
+    path.write_text(path.read_text(encoding="utf-8").replace(NEW_POINT, NEW_POINT + " TOO LONG"), encoding="utf-8")
     before = jobfile(root, "resume.md").read_bytes()
     result = review.run_approve(conn, root, APP_ID, now=NOW, runner=ps)
     assert not result.ready and result.build.adds_lines == [1], result.build.explanation
