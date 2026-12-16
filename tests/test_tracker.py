@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from job_agent import tracker
+from gigflow import tracker
 
 HEADER = '"ID","Company","Title","URL","Location","Variant","Fit","Found on","Closes","Stage","Proposal approved on","PDF approved on","Applied on","Result","Next action","Notes"'
 ROW1 = '"2026-01-02-acme-android","Acme","Android Engineer","https://example.com/jobs/1","Remote (Canada); head office, Toronto","android","high","2026-01-01","","applied","2026-01-02","2026-01-02","2026-01-02","","wait; read jobs\\2026-01-02-acme-android\\notes.md","list ID A01; ""quoted"" word"'

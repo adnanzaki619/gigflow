@@ -25,7 +25,7 @@
 <div class="flash error"><strong>Posting text needed.</strong> Paste the text of the post into this job's posting.md, then run <code>{{ c.retry_command }}</code>.</div>
 {% endif %}
 {% if not c.has_package %}
-<section class="panel"><p>This job has no Review 1 package yet. The agent makes it with <code>job-agent prepare</code>.</p></section>
+<section class="panel"><p>This job has no Review 1 package yet. The agent makes it with <code>gigflow prepare</code>.</p></section>
 {% else %}
 
 {% if c.eligible is false %}
@@ -60,7 +60,7 @@
 {% endif %}
 
 {% if c.live_stage == 'pdf approved' and not c.review2 %}
-<div class="flash info"><strong>Next: the form.</strong> The agent fills it in Chrome and stops before Submit: run <code>job-agent fill {{ app_id }}</code>. The Review 2 check appears here.</div>
+<div class="flash info"><strong>Next: the form.</strong> The agent fills it in Chrome and stops before Submit: run <code>gigflow fill {{ app_id }}</code>. The Review 2 check appears here.</div>
 {% endif %}
 {% if c.review2 %}{% set r = c.review2 %}
 <section class="panel {{ 'need' if not r.submitted else '' }}" id="review2">

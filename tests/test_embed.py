@@ -8,10 +8,10 @@ import math
 
 import pytest
 
-from job_agent import cli, embed, rag
-from job_agent.config import REPO_ROOT
-from job_agent.evals import retrieval, runner
-from job_agent.evals.dataset import load
+from gigflow import cli, embed, rag
+from gigflow.config import REPO_ROOT
+from gigflow.evals import retrieval, runner
+from gigflow.evals.dataset import load
 from test_rag import FACTS, POINTS, kit  # noqa: F401  (the fixture of the retrieval tests)
 
 
@@ -194,7 +194,7 @@ def test_cli_eval_with_the_stub_embedder(capsys):
 
 
 def test_cli_eval_model_embedder_without_the_model_is_an_error(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("JOB_AGENT_DATA", str(tmp_path))
+    monkeypatch.setenv("GIGFLOW_DATA", str(tmp_path))
     with pytest.raises(SystemExit) as e:
         cli.main(["eval", "--suite", "retrieval", "--embedder", "model", "--no-save"])
     assert e.value.code == 2 and "not available" in capsys.readouterr().out

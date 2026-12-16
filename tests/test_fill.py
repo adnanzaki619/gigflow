@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from job_agent import db, fill
-from job_agent.config import SAMPLE_PROFILE
+from gigflow import db, fill
+from gigflow.config import SAMPLE_PROFILE
 
 PROFILE = yaml.safe_load(SAMPLE_PROFILE.read_text(encoding="utf-8"))
 NOW = datetime(2026, 1, 15, 10, 5)

@@ -132,7 +132,7 @@ def run_eval(
 ) -> EvalRun:
     now = now or datetime.now()
     run = EvalRun(ds.name, commit if commit is not None else commit_hash(), f"{now:%Y-%m-%d %H:%M}")
-    lines = [f"# job-agent eval: {ds.name}", "",
+    lines = [f"# gigflow eval: {ds.name}", "",
              f"Run date: {run.when}. Commit: `{run.commit}`. Suites: {', '.join(suites)}.", ""]
     for suite in suites:
         try:

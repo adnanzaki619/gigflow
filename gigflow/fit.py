@@ -229,7 +229,7 @@ def render_analysis(report: Report, when: datetime) -> str:
     lines = [
         "## Analysis",
         "",
-        f"{when:%Y-%m-%d %H:%M}, `job-agent fit`.",
+        f"{when:%Y-%m-%d %H:%M}, `gigflow fit`.",
         "",
         f"**Eligibility.** {'Eligible' if report.eligible else 'NOT ELIGIBLE'}. {report.eligibility_reason}",
         "",

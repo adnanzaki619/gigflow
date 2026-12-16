@@ -1,4 +1,4 @@
-"""Draft answers for the application form of one job (`job-agent answers <job-id>`).
+"""Draft answers for the application form of one job (`gigflow answers <job-id>`).
 
 Order for each field of the form: (a) a standing answer of the profile, (b) an approved answer of
 the answer bank (reused as is when the question is the same, handed to the model as a base when it
@@ -1015,7 +1015,7 @@ def _group(r: Row) -> str:
 
 def render_section(form: Form, rows: list[Row], when: datetime, calls: int, use_bank: bool) -> str:
     lines = ["## Form answers (drafts)", "",
-             f"{when:%Y-%m-%d %H:%M}, `job-agent answers`. Not approved: nothing is entered or sent. "
+             f"{when:%Y-%m-%d %H:%M}, `gigflow answers`. Not approved: nothing is entered or sent. "
              f"Form: {form.board or 'unknown'}" + (f", {form.page}" if form.page else "") + ".",
              f"{len(rows)} fields; {calls} model call{'' if calls == 1 else 's'}" + ("; answer bank not used." if not use_bank else ".")]
     if form.todo:

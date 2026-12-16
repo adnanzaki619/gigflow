@@ -1,6 +1,6 @@
-# job-agent
+# GigFlow
 
-[![ci](https://github.com/adnanzaki619/job-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/adnanzaki619/job-agent/actions/workflows/ci.yml)
+[![ci](https://github.com/adnanzaki619/gigflow/actions/workflows/ci.yml/badge.svg)](https://github.com/adnanzaki619/gigflow/actions/workflows/ci.yml)
 
 A human-in-the-loop job application agent. It reads a posting, checks the fit, proposes
 changes to a resume, drafts form answers from texts you approved before, and shows you
@@ -16,14 +16,14 @@ an answer must trace back to that kit.
 
 | Step | Command | What happens |
 | --- | --- | --- |
-| Discover | `job-agent discover` | Reads the public job-board APIs of Greenhouse, Ashby and Lever (and careers pages with schema.org `JobPosting` data, and, experimental, the Hacker News "Who is hiring" thread) for the companies of a discovery file; keeps the posts that match the targets (role, level, place and visa, no clearance), skips what the tracker or database already holds, runs the fit check on the most likely ones (a limit per run, earlier results reused) and writes a ranked Markdown list (fit, then the kind priority of the file, then date). Pay is read and flagged, never filtered; a "startup / growth" mark comes from the file or the a16z portfolio board. `--recheck <list>` checks older lists and marks closed posts. robots.txt and every refusal are respected. |
-| Intake | `job-agent intake <url>` | Saves the posting and makes a job folder and a database row. No model call. |
-| Fit | `job-agent fit <job>` | One model call: eligibility, best resume variant, fit, keyword table. |
-| Proposals | `job-agent propose <job>` | One model call proposes resume changes as exact old text, new text and source ids. Python then checks every change; no file is edited. |
-| Answers | `job-agent answers <job>` | Fills form fields from standing answers, then from the answer bank, then drafts the rest. Every draft cites sources; salary, references and consent boxes go to a "needs your answer" list. |
-| Review | `job-agent prepare <job>` | Fit, proposals and answers, plus a preview build of the resume, in one Review 1 package. |
-| Approve | `job-agent approve <job>` | Applies only the changes you approved and builds the final PDF. Still no browser and no submit. |
-| Fill | `job-agent fill <job>` | After you approve the final page on the card: fills the Greenhouse or Ashby form in your Chrome and stops at the file picker, consent boxes, CAPTCHA, sign-in and Submit. You check the Review 2 card and click Submit yourself. `--dry-run` fills only standing answers, for a test. |
+| Discover | `gigflow discover` | Reads the public job-board APIs of Greenhouse, Ashby and Lever (and careers pages with schema.org `JobPosting` data, and, experimental, the Hacker News "Who is hiring" thread) for the companies of a discovery file; keeps the posts that match the targets (role, level, place and visa, no clearance), skips what the tracker or database already holds, runs the fit check on the most likely ones (a limit per run, earlier results reused) and writes a ranked Markdown list (fit, then the kind priority of the file, then date). Pay is read and flagged, never filtered; a "startup / growth" mark comes from the file or the a16z portfolio board. `--recheck <list>` checks older lists and marks closed posts. robots.txt and every refusal are respected. |
+| Intake | `gigflow intake <url>` | Saves the posting and makes a job folder and a database row. No model call. |
+| Fit | `gigflow fit <job>` | One model call: eligibility, best resume variant, fit, keyword table. |
+| Proposals | `gigflow propose <job>` | One model call proposes resume changes as exact old text, new text and source ids. Python then checks every change; no file is edited. |
+| Answers | `gigflow answers <job>` | Fills form fields from standing answers, then from the answer bank, then drafts the rest. Every draft cites sources; salary, references and consent boxes go to a "needs your answer" list. |
+| Review | `gigflow prepare <job>` | Fit, proposals and answers, plus a preview build of the resume, in one Review 1 package. |
+| Approve | `gigflow approve <job>` | Applies only the changes you approved and builds the final PDF. Still no browser and no submit. |
+| Fill | `gigflow fill <job>` | After you approve the final page on the card: fills the Greenhouse or Ashby form in your Chrome and stops at the file picker, consent boxes, CAPTCHA, sign-in and Submit. You check the Review 2 card and click Submit yourself. `--dry-run` fills only standing answers, for a test. |
 
 Around the pipeline:
 
@@ -31,12 +31,12 @@ Around the pipeline:
   source ids; the entries that match a posting (or one form question) are retrieved with
   BM25 plus a character 3-gram ranker, fused by reciprocal rank fusion. Pure Python, no
   network. A change that cites an id that was not retrieved is rejected.
-- **Eval harness.** `job-agent eval` scores grounding, retrieval and the fit verdict against
+- **Eval harness.** `gigflow eval` scores grounding, retrieval and the fit verdict against
   labelled jobs. A public sample set runs in CI with thresholds.
-- **MCP server.** `job-agent mcp` serves five read-only tools (kit search, answer search,
+- **MCP server.** `gigflow mcp` serves five read-only tools (kit search, answer search,
   job list, job, review package) on stdio. The database is opened read-only and contact data
   is redacted by default.
-- **Dashboard.** `job-agent serve` is a small phone-friendly web app: the queue, the Review 1
+- **Dashboard.** `gigflow serve` is a small phone-friendly web app: the queue, the Review 1
   card of each job, and approve / edit / skip; the Review 2 card shows the filled form. It never submits a form:
   "I submitted it" only records what you did.
 - **Privacy guard.** Git hooks refuse a commit whose files or message contain the owner's
@@ -52,17 +52,17 @@ Needs Python 3.12 or newer. The sample data is made up: no private data is neede
 py -3 -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 .venv\Scripts\python -m pytest -q                      # 405 tests, no network, no model
-.venv\Scripts\job-agent doctor                         # config, sample profile, is `claude` on PATH
-.venv\Scripts\job-agent eval --dataset public --suite all --stub
+.venv\Scripts\gigflow doctor                         # config, sample profile, is `claude` on PATH
+.venv\Scripts\gigflow eval --dataset public --suite all --stub
 ```
 
 To see the retrieval on the made-up kit, copy `examples/eval-sample/workspace` to a folder
 outside the repository and point the app at it:
 
 ```powershell
-$env:JOB_AGENT_DATA = "C:\temp\job-agent-data"          # any empty folder
-$env:JOB_AGENT_SEARCH_ROOT = "C:\temp\sample-workspace" # the copy of examples/eval-sample/workspace
-.venv\Scripts\job-agent rag screen reader accessibility
+$env:GIGFLOW_DATA = "C:\temp\gigflow-data"          # any empty folder
+$env:GIGFLOW_SEARCH_ROOT = "C:\temp\sample-workspace" # the copy of examples/eval-sample/workspace
+.venv\Scripts\gigflow rag screen reader accessibility
 ```
 
 The full pipeline (`intake`, `prepare`, `approve`) needs the `claude` CLI and a job-search
@@ -70,16 +70,20 @@ workspace with the PowerShell build tools I use; those tools are not in this rep
 
 ### Your own data
 
-Private data never lives in the repository. Set `JOB_AGENT_DATA` (or `data_dir` in
-`~/.job-agent.toml`) to a private folder holding `job-agent.sqlite3`, `profile.yaml`
+Private data never lives in the repository. Set `GIGFLOW_DATA` (or `data_dir` in
+`~/.gigflow.toml`) to a private folder holding `gigflow.sqlite3`, `profile.yaml`
 (contact data and standing answers; see `examples/sample-profile.yaml`) and `blocklist.txt`.
-Then `job-agent install-hooks` installs the privacy guard.
+Then `gigflow install-hooks` installs the privacy guard.
+
+The project was called job-agent before. The old names still work when the new ones are
+not set: `JOB_AGENT_DATA`, `JOB_AGENT_SEARCH_ROOT`, `~/.job-agent.toml`, a `job-agent.sqlite3`
+database in the data folder, and the `job-agent` command as an alias of `gigflow`.
 
 ## Eval table (public sample set)
 
 `examples/eval-sample` is a made-up kit, five made-up postings with labels and three saved
 packages, one with three faults planted on purpose. This is the output of
-`job-agent eval --dataset public --suite all --stub`, which CI runs on every push.
+`gigflow eval --dataset public --suite all --stub`, which CI runs on every push.
 
 **Grounding** (every change and answer must cite existing source ids; every number must
 appear in a cited source):
@@ -128,7 +132,7 @@ has 44 entries):
 ## Layout
 
 ```
-job_agent/        the package (cli, sources, filters, discover, recheck, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
+gigflow/        the package (cli, sources, filters, discover, recheck, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
 examples/         sample profile, sample discovery file and the made-up eval set
 hooks/            git hooks of the privacy guard
 tests/            504 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)

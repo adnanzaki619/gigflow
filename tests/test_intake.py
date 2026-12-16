@@ -9,8 +9,8 @@ from datetime import date
 
 import pytest
 
-from job_agent import db, intake, tracker
-from job_agent.config import load_settings
+from gigflow import db, intake, tracker
+from gigflow.config import load_settings
 
 DAY = date(2026, 1, 15)
 JOB_ID = "11111111-2222-3333-4444-555555555555"
@@ -192,7 +192,7 @@ def test_job_search_root_setting(tmp_path):
     cfg.write_text(f'data_dir = "{data.as_posix()}"\njob_search_root = "{root.as_posix()}"\n', encoding="utf-8")
     assert load_settings(env={}, config_file=cfg).job_search_root == root.resolve()
     # Temporary data from the environment never picks up the workspace named in the file.
-    assert load_settings(env={"JOB_AGENT_DATA": str(data)}, config_file=cfg).job_search_root is None
+    assert load_settings(env={"GIGFLOW_DATA": str(data)}, config_file=cfg).job_search_root is None
 
 
 PAGE = """<html><head><title>Job</title><style>p {color: red}</style></head><body>

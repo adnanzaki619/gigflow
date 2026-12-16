@@ -11,9 +11,9 @@ import sys
 
 import pytest
 
-from job_agent import cli, db, mcpserver, rag
-from job_agent.config import REPO_ROOT, load_settings
-from job_agent.mcpserver import McpError, Redactor, Store
+from gigflow import cli, db, mcpserver, rag
+from gigflow.config import REPO_ROOT, load_settings
+from gigflow.mcpserver import McpError, Redactor, Store
 
 SAMPLE = REPO_ROOT / "examples" / "eval-sample"
 JOB = "2026-01-15-brightwave-android-developer"
@@ -38,7 +38,7 @@ def world(tmp_path, monkeypatch):
     folder = root / "applications" / "jobs" / JOB
     folder.mkdir(parents=True)
     (folder / "review1.json").write_text(json.dumps(package), encoding="utf-8")
-    conn = db.connect(data / "job-agent.sqlite3")
+    conn = db.connect(data / "gigflow.sqlite3")
     with conn:
         for app_id, company, title, stage in ((JOB, "Brightwave Media", "Android Developer", "proposal sent"),
                                               (OTHER, "Quillbase", "AI Developer Tools", "applied")):
@@ -52,7 +52,7 @@ def world(tmp_path, monkeypatch):
         conn.execute("INSERT INTO answers (question, answer, source_application_id, approved_on) VALUES "
                      "('Why do you want to work here?', 'I like video apps.', ?, '2026-01-16')", (OTHER,))
     conn.close()
-    env = {"JOB_AGENT_DATA": str(data), "JOB_AGENT_SEARCH_ROOT": str(root)}
+    env = {"GIGFLOW_DATA": str(data), "GIGFLOW_SEARCH_ROOT": str(root)}
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     return {"root": root, "data": data, "env": env, "folder": folder}
@@ -88,7 +88,7 @@ def test_search_kit_returns_entries_with_source_ids(store):
 
 
 def test_search_kit_ids_are_the_ids_the_checks_know(store):
-    from job_agent import propose
+    from gigflow import propose
 
     known = propose.kit_sources((store.kit_dir / "POINT-LIBRARY.md").read_text(encoding="utf-8"),
                                 (store.kit_dir / "FACT-BANK.md").read_text(encoding="utf-8"))
@@ -189,7 +189,7 @@ def test_profile_contact_values_are_removed_even_in_odd_forms(world):
 # --- read-only --------------------------------------------------------------------------------
 
 def test_nothing_is_written(store, world):
-    watched = [world["data"] / "job-agent.sqlite3", world["folder"] / "review1.json",
+    watched = [world["data"] / "gigflow.sqlite3", world["folder"] / "review1.json",
                *(world["root"] / "applications").glob("*.md")]
     before = {p: p.read_bytes() for p in watched}
     for call in (lambda: store.search_kit("kotlin"), lambda: store.search_answers("feature"),
@@ -197,13 +197,13 @@ def test_nothing_is_written(store, world):
         call()
     assert {p: p.read_bytes() for p in watched} == before
     assert not (world["data"] / rag.INDEX_NAME).exists()  # the index is built in memory
-    assert sorted(p.name for p in world["data"].iterdir()) == ["job-agent.sqlite3", "profile.yaml"]
+    assert sorted(p.name for p in world["data"].iterdir()) == ["gigflow.sqlite3", "profile.yaml"]
     with pytest.raises(Exception, match="readonly"):
         store._conn().execute("DELETE FROM answers")
 
 
 def test_the_index_file_of_the_rag_command_is_used_when_it_is_fresh(store, world):
-    retriever = rag.Retriever(world["data"] / rag.INDEX_NAME, world["root"] / "applications", db.connect(world["data"] / "job-agent.sqlite3"))
+    retriever = rag.Retriever(world["data"] / rag.INDEX_NAME, world["root"] / "applications", db.connect(world["data"] / "gigflow.sqlite3"))
     retriever.index()
     assert (world["data"] / rag.INDEX_NAME).is_file()
     assert store.index().hashes == retriever.index().hashes
@@ -215,9 +215,9 @@ def test_the_index_file_of_the_rag_command_is_used_when_it_is_fresh(store, world
 
 
 def test_the_server_needs_the_private_folders(tmp_path, monkeypatch):
-    monkeypatch.delenv("JOB_AGENT_DATA", raising=False)
-    monkeypatch.delenv("JOB_AGENT_SEARCH_ROOT", raising=False)
-    monkeypatch.setenv("JOB_AGENT_CONFIG", str(tmp_path / "none.toml"))
+    monkeypatch.delenv("GIGFLOW_DATA", raising=False)
+    monkeypatch.delenv("GIGFLOW_SEARCH_ROOT", raising=False)
+    monkeypatch.setenv("GIGFLOW_CONFIG", str(tmp_path / "none.toml"))
     with pytest.raises(mcpserver.ConfigError):
         Store(load_settings())
 
@@ -275,7 +275,7 @@ def test_stdio_round_trip_in_a_subprocess(world):
     from mcp.client import Client
     from mcp.client.stdio import StdioServerParameters
 
-    params = StdioServerParameters(command=sys.executable, args=["-m", "job_agent.cli", "mcp"],
+    params = StdioServerParameters(command=sys.executable, args=["-m", "gigflow.cli", "mcp"],
                                    env={**os.environ, **world["env"]}, cwd=str(REPO_ROOT))
 
     async def go():
@@ -295,9 +295,9 @@ def test_stdio_round_trip_in_a_subprocess(world):
 
 
 def test_mcp_command_without_config_fails_on_stderr_only(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("JOB_AGENT_DATA", raising=False)
-    monkeypatch.delenv("JOB_AGENT_SEARCH_ROOT", raising=False)
-    monkeypatch.setenv("JOB_AGENT_CONFIG", str(tmp_path / "none.toml"))
+    monkeypatch.delenv("GIGFLOW_DATA", raising=False)
+    monkeypatch.delenv("GIGFLOW_SEARCH_ROOT", raising=False)
+    monkeypatch.setenv("GIGFLOW_CONFIG", str(tmp_path / "none.toml"))
     with pytest.raises(SystemExit) as e:
         cli.main(["mcp"])
     out = capsys.readouterr()

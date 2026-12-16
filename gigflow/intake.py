@@ -33,7 +33,7 @@ MIN_PASTED_TEXT = 200  # characters of a post that he put into posting.md by han
 PLACEHOLDER = "(put the complete text of the post here)"
 TODO_TEXT = "TODO: take the text of the post from the saved page in archive\\ and put it here."
 ID_LIMIT = 81  # the limit of new-application.ps1
-USER_AGENT = "job-agent/0.1"
+USER_AGENT = "gigflow/0.1"
 MIN_PAGE_TEXT = 400  # characters; less than this is not the text of a post
 
 

@@ -1,4 +1,4 @@
-from job_agent import answers
+from gigflow import answers
 
 SAMPLE = """Acme, Android Engineer: answers for the application form
 Approved on 2026-01-02.

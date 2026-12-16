@@ -1,4 +1,4 @@
-# Sample discovery file for `job-agent discover` (made-up companies and board names).
+# Sample discovery file for `gigflow discover` (made-up companies and board names).
 # The real file lives in the private data folder as discover.toml.
 
 [rules]

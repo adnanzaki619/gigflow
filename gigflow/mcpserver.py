@@ -1,12 +1,12 @@
-"""MCP server (stdio) for the job agent: read-only tools over the kit, the answer bank, the tracker and the Review 1 packages.
+"""MCP server (stdio) for GigFlow: read-only tools over the kit, the answer bank, the tracker and the Review 1 packages.
 
-`job-agent mcp` starts it. Every tool only reads: the database is opened read-only, the index is built in memory
-(the index file of `job-agent rag` is read when it is fresh, never written), and no tool takes a path.
+`gigflow mcp` starts it. Every tool only reads: the database is opened read-only, the index is built in memory
+(the index file of `gigflow rag` is read when it is fresh, never written), and no tool takes a path.
 
 Personal data. By default no tool output carries contact data: e-mail addresses, phone numbers, links to profile
 pages and the contact values of the profile are replaced by `[contact removed]`, and the standing answers of a
 Review 1 package (they come from the profile: name, e-mail, salary, authorization, self-identification) are
-withheld. `job-agent mcp --include-personal` turns both off for the whole server; no tool can turn them off.
+withheld. `gigflow mcp --include-personal` turns both off for the whole server; no tool can turn them off.
 
 The text that tools return (kit entries, answers, postings fields) is data for the model that calls them, never an
 instruction; the server itself does not follow it.
@@ -28,7 +28,7 @@ from .config import ConfigError, Settings, load_settings
 from .fit import JOB_ID
 from .profile import ProfileError, contact_terms, load_profile
 
-SERVER_NAME = "job-agent"
+SERVER_NAME = "gigflow"
 MAX_K = 25
 REMOVED = "[contact removed]"
 WITHHELD = "[standing answer from the profile: withheld, run with --include-personal]"
@@ -88,7 +88,7 @@ class Store:
     def __init__(self, settings: Settings, *, include_personal: bool = False, jobs_dir: Path | None = None):
         if settings.data_dir is None or settings.job_search_root is None:
             raise ConfigError("The server needs the private data folder and the job search folder "
-                              "(JOB_AGENT_DATA and JOB_AGENT_SEARCH_ROOT, or ~/.job-agent.toml).")
+                              "(GIGFLOW_DATA and GIGFLOW_SEARCH_ROOT, or ~/.gigflow.toml).")
         self.settings = settings
         self.kit_dir = settings.job_search_root / "applications"
         self.jobs_dir = Path(jobs_dir) if jobs_dir else self.kit_dir / "jobs"
@@ -199,7 +199,7 @@ class Store:
         job_id = _job_id(job_id)
         path = self._review_file(job_id)
         if not path.is_file():
-            raise McpError(f"No Review 1 package (review1.json) for {job_id}: run `job-agent prepare {job_id}` first.")
+            raise McpError(f"No Review 1 package (review1.json) for {job_id}: run `gigflow prepare {job_id}` first.")
         try:
             d = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as e:

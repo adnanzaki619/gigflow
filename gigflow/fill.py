@@ -646,7 +646,7 @@ class open_browser:
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
-            raise FillError("Playwright is not installed: pip install \"job-agent[fill]\" (no browser download: "
+            raise FillError("Playwright is not installed: pip install \"gigflow[fill]\" (no browser download: "
                             "it drives the installed Chrome).") from None
         self._pw = sync_playwright().start()
         profile = self.data_dir / PROFILE_DIR

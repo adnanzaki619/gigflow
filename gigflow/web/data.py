@@ -1,7 +1,7 @@
 """What the dashboard reads and changes: the queue (database), the Review 1 package of a job, two small actions.
 
 Reading never touches a file. The actions that change data are `edit_answer` (a form answer draft, before
-approval) and `skip_job`; approving is done by `review.run_approve`, the code of `job-agent approve`.
+approval) and `skip_job`; approving is done by `review.run_approve`, the code of `gigflow approve`.
 """
 
 from __future__ import annotations
@@ -58,9 +58,9 @@ def list_jobs(conn: sqlite3.Connection, jobs_dir: Path) -> list[dict[str, Any]]:
         job["has_package"] = has_package
         job["needs_review"] = has_package and r["stage"] == REVIEW_STAGE
         job["skipped"] = r["stage"] == SKIP_STAGE and r["result"] == SKIP_RESULT
-        # Intake ran but posting.md has no text: he pastes it in, then `job-agent retry <id>` carries on.
+        # Intake ran but posting.md has no text: he pastes it in, then `gigflow retry <id>` carries on.
         job["needs_text"] = r["stage"] == "intake" and r["next_action"] == NEXT_TEXT
-        job["retry_command"] = f"job-agent retry {r['id']}" if job["needs_text"] else ""
+        job["retry_command"] = f"gigflow retry {r['id']}" if job["needs_text"] else ""
         jobs.append(job)
     jobs.sort(key=lambda j: not j["needs_review"])  # stable: newest first inside each group
     return jobs
@@ -121,7 +121,7 @@ def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: P
     card["pdf_approved_on"] = row["pdf_approved_on"]
     card["skipped"] = row["stage"] == SKIP_STAGE and row["result"] == SKIP_RESULT
     card["needs_text"] = row["stage"] == "intake" and row["next_action"] == NEXT_TEXT
-    card["retry_command"] = f"job-agent retry {app_id}" if card["needs_text"] else ""
+    card["retry_command"] = f"gigflow retry {app_id}" if card["needs_text"] else ""
     card["company"] = card.get("company") or row["company"]
     card["title"] = card.get("title") or row["title"]
     card["has_package"] = bool(card.get("job"))

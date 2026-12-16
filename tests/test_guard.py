@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from job_agent import guard
+from gigflow import guard
 
 
 def test_blocklist_terms_and_regex():
@@ -35,7 +35,7 @@ def private(tmp_path, monkeypatch):
     data = tmp_path / "private"
     data.mkdir()
     (data / "blocklist.txt").write_text("SecretName\n", encoding="utf-8")
-    monkeypatch.setenv("JOB_AGENT_DATA", str(data))
+    monkeypatch.setenv("GIGFLOW_DATA", str(data))
     return data
 
 
@@ -66,8 +66,8 @@ def test_missing_blocklist_fails_closed(tmp_path, private):
 
 
 def test_not_configured_skips(tmp_path, monkeypatch):
-    monkeypatch.delenv("JOB_AGENT_DATA", raising=False)
-    monkeypatch.setenv("JOB_AGENT_CONFIG", str(tmp_path / "none.toml"))
+    monkeypatch.delenv("GIGFLOW_DATA", raising=False)
+    monkeypatch.setenv("GIGFLOW_CONFIG", str(tmp_path / "none.toml"))
     f = tmp_path / "x.txt"
     f.write_text("SecretName\n", encoding="utf-8")
     assert guard.run([str(f)]) == 0

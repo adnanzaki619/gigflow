@@ -17,9 +17,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from test_review import ps, root  # noqa: E402,F401  (fixtures of the review tests)
 
-from job_agent import cli, db, review, tracker  # noqa: E402
-from job_agent.web import auth, data, icons, serve  # noqa: E402
-from job_agent.web.app import Dashboard, create_app  # noqa: E402
+from gigflow import cli, db, review, tracker  # noqa: E402
+from gigflow.web import auth, data, icons, serve  # noqa: E402
+from gigflow.web.app import Dashboard, create_app  # noqa: E402
 
 JOB = "2026-01-15-example-co-mobile-engineer"
 OTHER = "2026-01-10-sample-inc-backend-developer"
@@ -125,11 +125,11 @@ def world(tmp_path):
         ("\r\n".join(['"' + '","'.join(tracker.HEADER) + '"',
                       '"' + '","'.join([JOB, "Example Co", "Mobile Engineer", "", "", "android", "high", "", "",
                                         "proposal sent", "", "", "", "", "", ""]) + '"']) + "\r\n").encode("utf-8"))
-    conn = db.connect(tmp_path / "data" / "job-agent.sqlite3")
+    conn = db.connect(tmp_path / "data" / "gigflow.sqlite3")
     add_job(conn, JOB, "Example Co", "Mobile Engineer", "proposal sent", "high")
     add_job(conn, OTHER, "Sample Inc", "Backend Developer", "analysis", "medium", "software")
     conn.close()
-    return SimpleNamespace(tmp=tmp_path, root=root, jobs=jobs, folder=folder, db_path=tmp_path / "data" / "job-agent.sqlite3",
+    return SimpleNamespace(tmp=tmp_path, root=root, jobs=jobs, folder=folder, db_path=tmp_path / "data" / "gigflow.sqlite3",
                            recorder=Recorder())
 
 
@@ -534,8 +534,8 @@ def test_bind_address_rules():
 
 @pytest.fixture
 def served(world, monkeypatch):
-    monkeypatch.setenv("JOB_AGENT_DATA", str(world.db_path.parent))
-    monkeypatch.setenv("JOB_AGENT_SEARCH_ROOT", str(world.root))
+    monkeypatch.setenv("GIGFLOW_DATA", str(world.db_path.parent))
+    monkeypatch.setenv("GIGFLOW_SEARCH_ROOT", str(world.root))
     runs = []
     import uvicorn
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: runs.append({"app": app, **kw}))
@@ -573,9 +573,9 @@ def test_serve_refuses_a_public_or_open_address(served, capsys):
 
 
 def test_serve_without_a_workspace_is_an_error(monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv("JOB_AGENT_DATA", str(tmp_path))
-    monkeypatch.delenv("JOB_AGENT_SEARCH_ROOT", raising=False)
-    monkeypatch.setenv("JOB_AGENT_CONFIG", str(tmp_path / "none.toml"))
+    monkeypatch.setenv("GIGFLOW_DATA", str(tmp_path))
+    monkeypatch.delenv("GIGFLOW_SEARCH_ROOT", raising=False)
+    monkeypatch.setenv("GIGFLOW_CONFIG", str(tmp_path / "none.toml"))
     with pytest.raises(SystemExit) as e:
         cli.main(["serve"])
     assert e.value.code == 1 and "No job search folder" in capsys.readouterr().out
@@ -598,9 +598,9 @@ def test_the_dashboard_module_has_no_browser_or_submit_code():
 def real_world(tmp_path, root, ps):
     """A package made by the real `prepare` (stub brain, fake PowerShell) of the review tests."""
     import test_review as t
-    from job_agent.brain import StubBrain
+    from gigflow.brain import StubBrain
 
-    db_path = tmp_path / "data" / "job-agent.sqlite3"
+    db_path = tmp_path / "data" / "gigflow.sqlite3"
     conn = db.connect(db_path)
     brain = StubBrain(replies=[t.FIT_REPLY, t.propose_reply(t.change(), t.SKILLS), t.draft_reply()])
     review.run_prepare(conn, root, t.APP_ID, brain, t.PROFILE, now=t.NOW, runner=ps, form_runner=lambda r, u, b: (0, t.FORM))
@@ -640,10 +640,10 @@ def sql_stage(w):
         conn.close()
 
 
-# --- a job that waits for its posting text (`job-agent retry`) ---------------------------------------
+# --- a job that waits for its posting text (`gigflow retry`) ---------------------------------------
 
 def test_job_waiting_for_posting_text_shows_the_stage_and_the_retry_command(world):
-    from job_agent.intake import NEXT_TEXT
+    from gigflow.intake import NEXT_TEXT
     conn = db.connect(world.db_path)
     with conn:
         conn.execute("UPDATE applications SET stage = 'intake', next_action = ? WHERE id = ?", (NEXT_TEXT, OTHER))
@@ -651,17 +651,17 @@ def test_job_waiting_for_posting_text_shows_the_stage_and_the_retry_command(worl
     client = make_client(world)[0]
     home = client.get("/").text
     assert "posting text needed" in home
-    assert f"job-agent retry {OTHER}" in home
-    assert f"job-agent retry {JOB}" not in home
+    assert f"gigflow retry {OTHER}" in home
+    assert f"gigflow retry {JOB}" not in home
     card = client.get(f"/job/{OTHER}").text
-    assert "Posting text needed" in card and f"job-agent retry {OTHER}" in card
-    assert f"job-agent retry {JOB}" not in client.get(f"/job/{JOB}").text
+    assert "Posting text needed" in card and f"gigflow retry {OTHER}" in card
+    assert f"gigflow retry {JOB}" not in client.get(f"/job/{JOB}").text
 
 
 # --- Review 2 and the records of a sent application (M4) ---------------------------------------------
 
 def review2_for(w, *, dry_run=False):
-    from job_agent import fill
+    from gigflow import fill
 
     folder = fill.review_dir(w.db_path.parent, w.app_id)
     folder.mkdir(parents=True, exist_ok=True)
@@ -690,7 +690,7 @@ def approved_job(w):
 def test_review2_card_and_the_submitted_step_write_the_records(real_world):
     w = real_world
     client = approved_job(w)
-    assert "job-agent fill " + w.app_id in client.get(f"/job/{w.app_id}").text
+    assert "gigflow fill " + w.app_id in client.get(f"/job/{w.app_id}").text
     review2_for(w)
     html = client.get(f"/job/{w.app_id}").text
     assert "Review 2: the filled form" in html and "1 filled, 1 differ" in html and "I agree to the privacy policy" in html

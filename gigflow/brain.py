@@ -142,7 +142,7 @@ class ClaudeCodeBrain:
         for attempt in range(1, attempts + 1):
             try:
                 # An empty temporary folder: no repository or project files around the call.
-                with tempfile.TemporaryDirectory(prefix="job-agent-", ignore_cleanup_errors=True) as cwd:
+                with tempfile.TemporaryDirectory(prefix="gigflow-", ignore_cleanup_errors=True) as cwd:
                     return subprocess.run(
                         cmd,
                         input=prompt,

@@ -4,6 +4,10 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Renamed to GigFlow: distribution and package `gigflow` (was `job-agent` / `job_agent`), command `gigflow`, MCP
+  server name `gigflow`, settings `GIGFLOW_DATA`, `GIGFLOW_SEARCH_ROOT`, `GIGFLOW_CONFIG` and `~/.gigflow.toml`,
+  database `gigflow.sqlite3`. The old names keep working when the new ones are not set, and `job-agent` stays as an
+  alias of the command. Repository: github.com/adnanzaki619/gigflow.
 - Job discovery (M7, part): `job-agent discover` reads the public Greenhouse, Ashby and Lever board APIs and
   JSON-LD careers pages of the companies in a discovery file (robots.txt per RFC 9309 with Crawl-delay; HTTP
   401/403/429/451 respected, never retried); rules for role, level, place and visa sponsorship, clearance; dedupe

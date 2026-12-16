@@ -11,6 +11,6 @@ dist/
 *.sqlite3
 *.db
 .env
-.job-agent.toml
+.gigflow.toml
 private/
 data/

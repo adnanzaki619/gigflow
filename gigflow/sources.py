@@ -1,4 +1,4 @@
-"""Public job sources for `job-agent discover`: the job-board APIs of Greenhouse, Ashby and Lever, and careers
+"""Public job sources for `gigflow discover`: the job-board APIs of Greenhouse, Ashby and Lever, and careers
 pages that carry schema.org `JobPosting` data.
 
 Rules of every fetch:

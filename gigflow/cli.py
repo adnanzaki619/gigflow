@@ -1,4 +1,4 @@
-"""Command line entry point: `job-agent <command>`."""
+"""Command line entry point: `gigflow <command>`."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .profile import ProfileError, load_profile
 
 
 def cmd_doctor(_: argparse.Namespace) -> int:
-    print(f"job-agent {__version__}, Python {sys.version.split()[0]}")
+    print(f"gigflow {__version__}, Python {sys.version.split()[0]}")
     try:
         s = load_settings()
     except ConfigError as e:
@@ -58,7 +58,7 @@ def cmd_intake(a: argparse.Namespace) -> int:
         print(f"note: {line}")
     if not result.has_text:
         print(f"{intake.NEXT_TEXT}: paste it into {result.folder / 'posting.md'}, then run: "
-              f"job-agent retry {result.application_id}")
+              f"gigflow retry {result.application_id}")
         return 2
     return 0
 
@@ -83,9 +83,9 @@ def cmd_rag(a: argparse.Namespace) -> int:
         embedder = embed.load_embedder(s.data_dir, download=a.download_model) if (a.embeddings or a.download_model) else None
         if a.embeddings and embedder is None:
             raise ConfigError("The embedding model is not available (package or cached files missing): "
-                              "run job-agent rag --download-model.")
+                              "run gigflow rag --download-model.")
         if a.download_model and embedder is None:
-            raise ConfigError("The embedding model could not be loaded: install it with pip install \"job-agent[embeddings]\".")
+            raise ConfigError("The embedding model could not be loaded: install it with pip install \"gigflow[embeddings]\".")
         retriever = rag.Retriever(s.data_dir / rag.INDEX_NAME, s.job_search_root / "applications", db.connect(s.db_path),
                                   method=a.method, embedder=embedder)
         if a.rebuild:
@@ -146,7 +146,7 @@ def cmd_eval(a: argparse.Namespace) -> int:
             embedder = embed.load_embedder(load_settings().data_dir)
             if embedder is None:
                 raise DatasetError("The embedding model is not available (package or cached files missing); "
-                                   "run job-agent rag --download-model.")
+                                   "run gigflow rag --download-model.")
         run = runner.run_eval(ds, suites, brain=brain, modes=modes, embedder=embedder)
         folder = a.out
         if folder is None and not a.no_save:
@@ -282,7 +282,7 @@ def _prepare(a: argparse.Namespace, by_hand: bool = False) -> int:
                 print(f"note: {line}")
             if not made.has_text:
                 print(f"prepare stopped: {intake.NEXT_TEXT}: paste it into {made.folder / 'posting.md'}, "
-                      f"then run: job-agent retry {job_id}")
+                      f"then run: gigflow retry {job_id}")
                 return 2
         if not job_id:
             raise ConfigError("Give a job id or --url.")
@@ -291,7 +291,7 @@ def _prepare(a: argparse.Namespace, by_hand: bool = False) -> int:
         if not posting_md.is_file() or intake.post_text_missing(
                 posting_md, intake.MIN_PASTED_TEXT if by_hand else 1):
             print(f"prepare stopped: {intake.NEXT_TEXT}: paste it into {posting_md}, then run: "
-                  f"job-agent retry {job_id}")
+                  f"gigflow retry {job_id}")
             return 2
         if a.variant and not a.url:
             intake.set_variant_choice(folder, a.variant)
@@ -480,7 +480,7 @@ def cmd_install_hooks(_: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(prog="job-agent")
+    p = argparse.ArgumentParser(prog="gigflow")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="show configuration and checks").set_defaults(fn=cmd_doctor)
     s = sub.add_parser("intake", help="make the job folder for a posting link (no model call)")
@@ -548,7 +548,7 @@ def main(argv: list[str] | None = None) -> None:
                    help="hybrid is BM25 + 3-gram; all adds the embeddings; auto = all if the model is there")
     s.add_argument("--embeddings", action="store_true", help="add the local embedding model to the ranking (it must be downloaded)")
     s.add_argument("--download-model", action="store_true",
-                   help="download the embedding model into the private data folder (needs job-agent[embeddings])")
+                   help="download the embedding model into the private data folder (needs gigflow[embeddings])")
     s.add_argument("--rebuild", action="store_true", help="build the index again")
     s.set_defaults(fn=cmd_rag)
     s = sub.add_parser("eval", help="run the evals: grounding, retrieval and (opt-in) verdict, over a labelled dataset")

@@ -201,7 +201,7 @@ def parse_analysis(notes_text: str, fallback_variant: str = "") -> Analysis:
     """Variant and keyword rows of the `## Analysis` section written by `fit`."""
     m = re.search(r"(?ms)^## Analysis[ \t]*\n.*?(?=^## |\Z)", notes_text.replace("\r\n", "\n"))
     if not m:
-        raise ProposeError("No section '## Analysis' in the notes: run `job-agent fit` first.")
+        raise ProposeError("No section '## Analysis' in the notes: run `gigflow fit` first.")
     section = m.group(0)
     found = re.search(r"(?i)\bvariant\b\W{0,6}`?\b(android|software|ai)\b", section) or re.search(
         r"(?mi)^Variant:\s*(android|software|ai)\b", notes_text
@@ -611,7 +611,7 @@ def render_proposal(proposal: Proposal, variant: str, when: datetime) -> str:
     lines = [
         "## Stage 1: proposal",
         "",
-        f"{when:%Y-%m-%d %H:%M}, `job-agent propose`. Not approved yet: `resume.md` is not changed.",
+        f"{when:%Y-%m-%d %H:%M}, `gigflow propose`. Not approved yet: `resume.md` is not changed.",
         "",
         f"Variant `{variant}`. " + (f"I propose {n} change{'' if n == 1 else 's'}." if n else "No change is proposed."),
     ]

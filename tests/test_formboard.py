@@ -4,8 +4,8 @@ import subprocess
 
 import pytest
 
-from job_agent import formanswers as fa
-from job_agent import formboard, intake
+from gigflow import formanswers as fa
+from gigflow import formboard, intake
 
 UUID = "11111111-2222-3333-4444-555555555555"
 COMPANY_URL = "https://www.example-co.com/careers/job/android-developer_8222704003"

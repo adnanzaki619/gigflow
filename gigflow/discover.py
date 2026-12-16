@@ -1,4 +1,4 @@
-"""`job-agent discover`: find open postings on public job boards, keep those that match the targets, skip what is
+"""`gigflow discover`: find open postings on public job boards, keep those that match the targets, skip what is
 already handled, rank them with the fit check, and write a Markdown job list.
 
 Steps:
@@ -471,7 +471,7 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
     lines = [
         f"# {title}, {today.isoformat()}",
         "",
-        "Made by `job-agent discover`. Research only: no application, no account, no form, no message. Every row was "
+        "Made by `gigflow discover`. Research only: no application, no account, no form, no message. Every row was "
         "open on the employer's public job board on this day (still live); the age of a post does not lower its rank. Ranked by fit (high, medium, low, not checked), then "
         "kind (AI-first and FDE before Android), then place. Pay is a flag, never a filter: "
         "\"pay below range\" means a stated base range whose top is under CAD 110,000 or USD 150,000. "

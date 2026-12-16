@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from job_agent import brain
-from job_agent.brain import (
+from gigflow import brain
+from gigflow.brain import (
     Brain,
     BrainEmptyOutputError,
     BrainError,

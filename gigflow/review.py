@@ -1,4 +1,4 @@
-"""Review 1 package of one job (`job-agent prepare`) and its approval (`job-agent approve`).
+"""Review 1 package of one job (`gigflow prepare`) and its approval (`gigflow approve`).
 
 `prepare` runs the steps that are built (fit, propose, answers; a step whose result is in the
 job folder is not repeated unless `redo` is set), builds a PREVIEW of the resume with every
@@ -466,7 +466,7 @@ def _section_replace(notes: Path, heading: str, section: str) -> None:
 def render_answers_txt(data: dict[str, Any], answers: dict[str, Any], pdf_name: str, attach: str, now: datetime) -> str:
     out = [
         f"{data.get('company', '')}, {data.get('title', '')}: answers for the application form",
-        f"Approved on {now:%Y-%m-%d} with `job-agent approve`. Lines marked CONFIRM or NEEDS YOU are not decided: "
+        f"Approved on {now:%Y-%m-%d} with `gigflow approve`. Lines marked CONFIRM or NEEDS YOU are not decided: "
         "check them before you use them.",
         "",
         "Form page:",
@@ -517,7 +517,7 @@ def run_approve(
         raise ReviewError(f"{app_id} is at stage {stages or 'none'}: only '{REVIEW_STAGE}' (after `prepare`) can be approved.")
     proposal_json = folder / "proposal.json"
     if not proposal_json.is_file():
-        raise ReviewError("No proposal.json: run `job-agent prepare` first.")
+        raise ReviewError("No proposal.json: run `gigflow prepare` first.")
     proposal = _read_json(proposal_json)
     offered = proposal.get("changes", [])
     numbers = list(range(1, len(offered) + 1))
@@ -615,7 +615,7 @@ def run_approve(
     shown = ", ".join(str(n) for n in chosen) or "none"
     _section_replace(folder / "notes.md", "Stage 2: PDF", "\n".join([
         "## Stage 2: PDF", "",
-        f"{now:%Y-%m-%d %H:%M}, `job-agent approve`. Approved changes: {shown}. Skipped: "
+        f"{now:%Y-%m-%d %H:%M}, `gigflow approve`. Approved changes: {shown}. Skipped: "
         f"{', '.join(str(n) for n in skipped) or 'none'}.",
         f"Build READY: {build.pages}; free space {build.free_pt} pt; {build.checks_pass} checks pass, "
         f"{build.checks_fail} fail.",

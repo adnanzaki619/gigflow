@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>{% block title %}Job Agent{% endblock %}</title>
+<title>{% block title %}GigFlow{% endblock %}</title>
 <meta name="theme-color" content="#1d4ed8">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Job Agent">
+<meta name="apple-mobile-web-app-title" content="GigFlow">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="robots" content="noindex, nofollow">
 <link rel="manifest" href="/manifest.webmanifest{% if token_in_manifest %}?token={{ token_in_manifest }}{% endif %}">
@@ -17,7 +17,7 @@
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-<header class="top"><a class="brand" href="/">Job Agent</a>{% block top %}{% endblock %}</header>
+<header class="top"><a class="brand" href="/">GigFlow</a>{% block top %}{% endblock %}</header>
 <main>
 {% block body %}{% endblock %}
 </main>

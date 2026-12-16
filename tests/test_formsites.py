@@ -6,9 +6,9 @@ from datetime import datetime
 import pytest
 import yaml
 
-from job_agent import formanswers as fa
-from job_agent import formsites, intake
-from job_agent.config import SAMPLE_PROFILE
+from gigflow import formanswers as fa
+from gigflow import formsites, intake
+from gigflow.config import SAMPLE_PROFILE
 
 PROFILE = yaml.safe_load(SAMPLE_PROFILE.read_text(encoding="utf-8"))
 NOW = datetime(2026, 1, 15, 10, 5)

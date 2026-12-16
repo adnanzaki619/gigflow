@@ -3,8 +3,8 @@ from datetime import datetime
 
 import pytest
 
-from job_agent import cli, propose, tracker
-from job_agent.brain import StubBrain
+from gigflow import cli, propose, tracker
+from gigflow.brain import StubBrain
 
 APP_ID = "2026-01-15-example-co-mobile-engineer"
 NOW = datetime(2026, 1, 15, 10, 5)
@@ -121,7 +121,7 @@ Variant: android. Folder made.
 
 ## Analysis
 
-2026-01-15 09:30, `job-agent fit`.
+2026-01-15 09:30, `gigflow fit`.
 
 **Variant.** `android`: the work is a mobile app.
 
@@ -229,7 +229,7 @@ def test_parse_analysis_hand_written_forms():
 
 
 def test_parse_analysis_needs_a_section_a_variant_and_targets():
-    with pytest.raises(propose.ProposeError, match="run `job-agent fit`"):
+    with pytest.raises(propose.ProposeError, match="run `gigflow fit`"):
         propose.parse_analysis("# Notes\n")
     with pytest.raises(propose.ProposeError, match="No variant"):
         propose.parse_analysis("## Analysis\n\nnothing\n")
@@ -429,7 +429,7 @@ def test_missing_analysis_and_missing_post(conn, root):
     folder = root / "applications" / "jobs" / APP_ID
     (folder / "notes.md").write_text("# Notes\n", encoding="utf-8")
     brain = StubBrain(replies=[reply()])
-    with pytest.raises(propose.ProposeError, match="run `job-agent fit`"):
+    with pytest.raises(propose.ProposeError, match="run `gigflow fit`"):
         propose.run_propose(conn, root, APP_ID, brain, now=NOW)
     (folder / "posting.md").write_text("(put the complete text of the post here)\n", encoding="utf-8")
     with pytest.raises(propose.ProposeError, match="text of the post is missing"):

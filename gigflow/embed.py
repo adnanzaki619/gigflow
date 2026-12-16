@@ -2,7 +2,7 @@
 
 * `FastEmbedder`: `fastembed` (pinned in the `embeddings` extra) with `BAAI/bge-small-en-v1.5` (384 dimensions; fastembed
   serves its quantized ONNX build, about 65 MB). The model is cached in `<private data folder>/models`.
-* `load_embedder` never downloads unless it is told to (`download=True`, from `job-agent rag --download-model`). When
+* `load_embedder` never downloads unless it is told to (`download=True`, from `gigflow rag --download-model`). When
   the package or the model is missing it returns None, and the retrieval falls back to BM25 + 3-gram.
 * `HashEmbedder`: a deterministic test double (hashed words and character 3-grams), for tests and CI. It needs no
   download and has no semantic knowledge: it only exercises the code paths.

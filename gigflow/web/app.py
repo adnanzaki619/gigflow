@@ -1,8 +1,8 @@
-"""The FastAPI app of `job-agent serve`.
+"""The FastAPI app of `gigflow serve`.
 
 Every page is plain HTML (no external script, font or CDN). Actions are POST forms that redirect back to the
 card, so a page reload never repeats an action. Approving calls `review.run_approve` (or the function given
-to `create_app`), the same code as `job-agent approve`. Nothing here opens a browser, fills a form or submits.
+to `create_app`), the same code as `gigflow approve`. Nothing here opens a browser, fills a form or submits.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from ..build import Runner
 from ..fit import FitError
 from . import auth, data, icons
 
-log = logging.getLogger("job_agent.web")
+log = logging.getLogger("gigflow.web")
 HERE = Path(__file__).resolve().parent
 NO_STORE = {"Cache-Control": "no-store"}
 SECURITY_HEADERS = {
@@ -63,7 +63,7 @@ class Dashboard:
 
 
 def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> FastAPI:
-    app = FastAPI(title="job-agent", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="gigflow", docs_url=None, redoc_url=None, openapi_url=None)
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
@@ -134,7 +134,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
     def manifest(request: Request):
         start = "/" + (f"?token={dash.token}" if dash.token else "")  # the home-screen app has its own cookies
         body = {
-            "name": "Job Agent", "short_name": "Job Agent", "start_url": start, "scope": "/", "display": "standalone",
+            "name": "GigFlow", "short_name": "GigFlow", "start_url": start, "scope": "/", "display": "standalone",
             "background_color": "#f4f5f7", "theme_color": "#1d4ed8",
             "icons": [{"src": f"/icon/{s}.png", "sizes": f"{s}x{s}", "type": "image/png"} for s in (192, 512)],
         }

@@ -5,10 +5,10 @@ from datetime import datetime
 import pytest
 import yaml
 
-from job_agent import answers as bank
-from job_agent import cli, formanswers as fa
-from job_agent.brain import StubBrain
-from job_agent.config import SAMPLE_PROFILE
+from gigflow import answers as bank
+from gigflow import cli, formanswers as fa
+from gigflow.brain import StubBrain
+from gigflow.config import SAMPLE_PROFILE
 
 APP_ID = "2026-01-15-example-co-mobile-engineer"
 NOW = datetime(2026, 1, 15, 10, 5)

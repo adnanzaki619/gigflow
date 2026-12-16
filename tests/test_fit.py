@@ -3,8 +3,8 @@ from datetime import datetime
 
 import pytest
 
-from job_agent import cli, fit, intake, rag, tracker
-from job_agent.brain import StubBrain
+from gigflow import cli, fit, intake, rag, tracker
+from gigflow.brain import StubBrain
 
 APP_ID = "2026-01-15-example-co-mobile-engineer"
 NOW = datetime(2026, 1, 15, 9, 30)
@@ -168,8 +168,8 @@ def test_wrong_job_id(conn, root, app_id):
 def test_cli(root, tmp_path, monkeypatch, capsys):
     data = tmp_path / "data"
     data.mkdir()
-    monkeypatch.setenv("JOB_AGENT_DATA", str(data))
-    monkeypatch.setenv("JOB_AGENT_SEARCH_ROOT", str(root))
+    monkeypatch.setenv("GIGFLOW_DATA", str(data))
+    monkeypatch.setenv("GIGFLOW_SEARCH_ROOT", str(root))
     monkeypatch.setattr(cli, "ClaudeCodeBrain", lambda: StubBrain(replies=[reply(eligible="no")]))
     with pytest.raises(SystemExit) as done:
         cli.main(["fit", APP_ID])

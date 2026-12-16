@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from job_agent import cli
-from job_agent.brain import StubBrain
-from job_agent.config import REPO_ROOT
-from job_agent.evals import grounding, retrieval, runner, verdict
-from job_agent.evals.dataset import DatasetError, Spec, load
+from gigflow import cli
+from gigflow.brain import StubBrain
+from gigflow.config import REPO_ROOT
+from gigflow.evals import grounding, retrieval, runner, verdict
+from gigflow.evals.dataset import DatasetError, Spec, load
 
 SAMPLE = REPO_ROOT / "examples" / "eval-sample"
 
@@ -261,7 +261,7 @@ def test_verdict_rejects_an_unknown_mode():
 
 
 def test_stub_has_no_reply_for_an_unknown_prompt():
-    from job_agent.brain import BrainError
+    from gigflow.brain import BrainError
 
     with pytest.raises(BrainError):
         verdict.StubFitBrain(load(SAMPLE).jobs).ask("a prompt of no job")
@@ -359,8 +359,8 @@ def test_cli_saves_into_the_out_folder(tmp_path, capsys):
 
 
 def test_cli_private_without_a_data_folder_is_an_error(monkeypatch, tmp_path, capsys):
-    monkeypatch.delenv("JOB_AGENT_DATA", raising=False)
-    monkeypatch.setenv("JOB_AGENT_CONFIG", str(tmp_path / "none.toml"))
+    monkeypatch.delenv("GIGFLOW_DATA", raising=False)
+    monkeypatch.setenv("GIGFLOW_CONFIG", str(tmp_path / "none.toml"))
     assert run_cli("--dataset", "private", "--no-save") == 2
     assert "private data folder" in capsys.readouterr().out
 
@@ -369,7 +369,7 @@ def test_cli_private_set_is_found_in_the_data_folder(monkeypatch, tmp_path, samp
     data = tmp_path / "data"
     (data / "evals").mkdir(parents=True)
     shutil.copytree(sample, data / "evals" / "private")
-    monkeypatch.setenv("JOB_AGENT_DATA", str(data))
+    monkeypatch.setenv("GIGFLOW_DATA", str(data))
     assert run_cli("--dataset", "private", "--suite", "grounding") == 0
     assert list((data / "evals" / "history").glob("*.json"))  # the history lives in the data folder
 

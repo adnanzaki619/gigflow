@@ -1,7 +1,7 @@
 import pytest
 
-from job_agent import profile
-from job_agent.config import SAMPLE_PROFILE
+from gigflow import profile
+from gigflow.config import SAMPLE_PROFILE
 
 
 def test_sample_profile_is_valid():

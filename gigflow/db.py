@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS events (
     detail          TEXT NOT NULL DEFAULT ''
 );
 
--- Postings found by `job-agent discover` (and the re-check of old job lists). Not applications:
+-- Postings found by `gigflow discover` (and the re-check of old job lists). Not applications:
 -- a lead becomes an application only through intake, on his pick.
 CREATE TABLE IF NOT EXISTS leads (
     key          TEXT PRIMARY KEY,          -- source:board:job id, or list:<url>

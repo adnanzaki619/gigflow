@@ -2,7 +2,7 @@ import urllib.request
 
 import pytest
 
-from job_agent import db
+from gigflow import db
 
 
 @pytest.fixture(autouse=True)

@@ -107,7 +107,7 @@ def tracked_files() -> list[tuple[str, str]]:
 
 
 def run(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="job-agent guard", description=__doc__)
+    parser = argparse.ArgumentParser(prog="gigflow guard", description=__doc__)
     parser.add_argument("--staged", action="store_true", help="scan the staged files (pre-commit)")
     parser.add_argument("--all", action="store_true", help="scan all tracked files")
     parser.add_argument("--message-file", type=Path, help="scan a commit message file (commit-msg)")

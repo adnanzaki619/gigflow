@@ -1,4 +1,4 @@
-"""job-agent discover: sources, filters, dedupe, ranking, re-check. No network: a fake opener answers every URL."""
+"""gigflow discover: sources, filters, dedupe, ranking, re-check. No network: a fake opener answers every URL."""
 
 import io
 import json
@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from job_agent import discover, filters, recheck, sources
-from job_agent.sources import Found, Target
+from gigflow import discover, filters, recheck, sources
+from gigflow.sources import Found, Target
 
 TODAY = date(2030, 5, 20)
 TRACKER_HEADER = ('"ID","Company","Title","URL","Location","Variant","Fit","Found on","Closes","Stage",'
@@ -370,7 +370,7 @@ def test_recheck_marks_closed_and_skips_applied(conn, tmp_path):
     trk = tracker(tmp_path, row("2030-01-01-acme-mobile", "Acme", "Mobile Developer",
                                 "https://job-boards.greenhouse.io/acme/jobs/7788990", "withdrawn"),
                   row("2030-01-02-other-applied", "Other", "Applied One", "https://other.test/jobs/7654321", "applied"))
-    from job_agent import tracker as trk_mod
+    from gigflow import tracker as trk_mod
 
     trk_mod.import_csv(conn, trk)
     conn.execute("UPDATE applications SET stage = 'proposal sent' WHERE id = '2030-01-01-acme-mobile'")

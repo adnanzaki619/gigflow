@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from job_agent import db, formanswers, propose, rag
-from job_agent.brain import StubBrain
+from gigflow import db, formanswers, propose, rag
+from gigflow.brain import StubBrain
 from test_propose import APP_ID, NOW, change, reply, root  # noqa: F401  (the fixture of the proposal tests)
 
 FACTS = """\
