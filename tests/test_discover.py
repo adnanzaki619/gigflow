@@ -437,3 +437,22 @@ def test_growth_marks_from_the_file_and_the_a16z_board(conn):
     result = discover.run(conn, config, f, today=TODAY)
     assert result.kept[0].growth == "Series B 2030; a16z portfolio"
     assert "Series B 2030; a16z portfolio |" in discover.render(result, TODAY)
+
+
+def test_hn_who_is_hiring(conn):
+    pages = {sources.HN_SEARCH: {"hits": [{"title": "Ask HN: Who wants to be hired? (May 2030)", "objectID": "1"},
+                                          {"title": "Ask HN: Who is hiring? (May 2030)", "objectID": "500"}]},
+             sources.HN_ITEM.format(id="500"): {"children": [
+                 {"id": 501, "created_at": "2030-05-02T12:00:00Z",
+                  "text": "Acme AI | Senior Android Engineer, AI Engineer | Toronto, ON or REMOTE (Canada) | $150k-$180k CAD"
+                          "<p>We build agents. 3+ years of professional experience.</p>"},
+                 {"id": 502, "text": "Beta Co | Head of Sales | NYC<p>Sell.</p>"},
+                 {"id": 503, "text": "No header here, just a paragraph about our company."}]}}
+    found = sources.hn_whoishiring(fetcher(pages))
+    assert len(found) == 1
+    f = found[0]
+    assert (f.company, f.title, f.posted, f.remote) == ("Acme AI", "Senior Android Engineer, AI Engineer", "2030-05-02", True)
+    assert f.url == "https://news.ycombinator.com/item?id=501"
+    result = discover.run(conn, discover.Config([], hn=True), fetcher(pages), today=TODAY)
+    assert [l.found.company for l in result.kept] == ["Acme AI"]
+    assert result.kept[0].growth.startswith("HN Who is hiring")

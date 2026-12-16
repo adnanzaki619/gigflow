@@ -355,3 +355,41 @@ def a16z_member(fetcher: Fetcher, name: str) -> bool:
     _, page = fetcher.get(f"https://jobs.a16z.com/company/{slug}")
     m = re.search(r"<title>([^<|]*)\|", page)
     return bool(m and re.sub(r"[^a-z0-9]", "", m.group(1).lower()) == re.sub(r"[^a-z0-9]", "", name.lower()))
+
+
+# --- Hacker News "Who is hiring" (experimental) --------------------------------------
+
+HN_SEARCH = "https://hn.algolia.com/api/v1/search_by_date?tags=story,author_whoishiring&hitsPerPage=10"
+HN_ITEM = "https://hn.algolia.com/api/v1/items/{id}"
+_ROLE = re.compile(r"engineer|developer|programmer|\bSWE\b|\bSDE\b|member of technical staff", re.I)
+_PLACEISH = re.compile(r"remote|onsite|on-site|hybrid|\b[A-Z]{2}\b|,|canada|usa|\bUS\b|\bUK\b|europe|anywhere", re.I)
+
+
+def hn_whoishiring(fetcher: Fetcher) -> list[Found]:
+    """Top-level comments of the newest "Ask HN: Who is hiring?" thread, through the official HN Algolia API.
+    Experimental: a comment is free text; its first line ("Company | Role | Place | ...") gives company, title and
+    place, the rest is the text of the post."""
+    hits = (fetcher.json(HN_SEARCH) or {}).get("hits") or []
+    story = next((h for h in hits if str(h.get("title", "")).lower().startswith("ask hn: who is hiring")), None)
+    if not story:
+        return []
+    thread = fetcher.json(HN_ITEM.format(id=story["objectID"])) or {}
+    out = []
+    for comment in thread.get("children") or []:
+        if not isinstance(comment, dict) or not comment.get("text"):
+            continue
+        text = html_to_text(html.unescape(comment["text"]))
+        header = next((line for line in text.splitlines() if line.strip()), "")
+        parts = [p.strip() for p in re.split(r"\s+\|\s+|\s+•\s+", header) if p.strip()]
+        if len(parts) < 2:
+            continue
+        roles = [p for p in parts[1:] if _ROLE.search(p)]
+        places = [p for p in parts[1:] if p not in roles and _PLACEISH.search(p) and len(p) < 80]
+        if not roles:
+            continue
+        out.append(Found(
+            "hn", str(story["objectID"]), str(comment.get("id") or ""), parts[0][:80], "; ".join(roles)[:200],
+            f"https://news.ycombinator.com/item?id={comment.get('id')}", tuple(places),
+            any(re.search(r"\bremote\b", p, re.I) for p in places), iso_day(comment.get("created_at")), text,
+        ))
+    return out

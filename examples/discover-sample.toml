@@ -33,3 +33,4 @@ pages = ["https://careers.placeholder.example/jobs"]   # a careers page with sch
 
 [sources]
 a16z = false                # true: mark companies whose page is on the a16z portfolio job board
+hn = false                  # true: experimental, the newest Hacker News "Who is hiring" thread (official Algolia API)

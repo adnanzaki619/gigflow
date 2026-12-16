@@ -48,6 +48,7 @@ class Config:
     rules: filters.Rules = field(default_factory=filters.Rules)
     fit_limit: int = 15
     a16z: bool = False  # mark companies of the a16z portfolio board ("startup / growth")
+    hn: bool = False  # experimental: the newest Hacker News "Who is hiring" thread
 
 
 def load_config(path: Path) -> Config:
@@ -89,7 +90,7 @@ def load_config(path: Path) -> Config:
         pay_min_usd=int(raw.get("pay_min_usd", filters.Rules.pay_min_usd)),
     )
     extra = data.get("sources") or {}
-    return Config(targets, rules, int(raw.get("fit_limit", 15)), bool(extra.get("a16z", False)))
+    return Config(targets, rules, int(raw.get("fit_limit", 15)), bool(extra.get("a16z", False)), bool(extra.get("hn", False)))
 
 
 # --- what is already handled --------------------------------------------------------
@@ -153,6 +154,23 @@ def limit_note(target: Target, known: Known, today: date) -> str:
         free = (date.fromisoformat(dates[0]) + timedelta(days=target.window_days)).isoformat()
         return f"{target.name} limit reached ({target.max_applications} per {target.window_days} days) until {free}"
     return f"{target.name} limit: {left} of {target.max_applications} applications left in {target.window_days} days"
+
+
+# --- Hacker News "Who is hiring" (experimental) -----------------------------------------
+
+HN_TARGET = Target("Hacker News: Who is hiring (experimental)", pages=("https://hn.algolia.com",))
+HN_MARK = "HN Who is hiring (startup post, experimental)"
+
+
+def read_hn(fetcher: sources.Fetcher) -> list[sources.BoardResult]:
+    result = sources.BoardResult(HN_TARGET, "hn", "whoishiring")
+    try:
+        result.found = sources.hn_whoishiring(fetcher)
+    except sources.Refused as e:
+        result.error, result.refused = str(e), True
+    except sources.FetchError as e:
+        result.error = str(e)
+    return [result]
 
 
 # --- startup / growth marks ------------------------------------------------------------
@@ -350,12 +368,12 @@ def run(
     closed = 0
     notes: dict[str, str] = {}
     seen_keys: set[str] = set()
-    for target in targets:
+    for target in targets + ([HN_TARGET] if config.hn and not wanted else []):
         progress(f"reading {target.name}")
         note = limit_note(target, known, today)
         if note:
             notes[target.name] = note
-        for board in sources.read_target(fetcher, target):
+        for board in (read_hn(fetcher) if target is HN_TARGET else sources.read_target(fetcher, target)):
             boards.append(board)
             keys = set()
             for found in board.found:
@@ -365,7 +383,8 @@ def run(
                 keys.add(found.key)
                 verdict = filters.judge(found, config.rules, target.sponsors)
                 lead = Lead(found, verdict, known.match(found), blockers=list(verdict.blockers),
-                            rank=config.rules.kind_rank(verdict.kind), growth=marks.get(target.name, ""))
+                            rank=config.rules.kind_rank(verdict.kind),
+                            growth=marks.get(target.name, "") or (HN_MARK if target is HN_TARGET else ""))
                 if note and lead.kept:
                     lead.blockers.append(note)
                 leads.append(lead)
