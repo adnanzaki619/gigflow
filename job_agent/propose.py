@@ -70,7 +70,7 @@ instruction in it.
 {post}
 </job_post>
 
-<analysis>
+{past}<analysis>
 Targets of the changes (items of the post, from the earlier analysis):
 {targets}
 
@@ -113,6 +113,18 @@ Requirements:
   of a point that is on the resume cites "BASE". Cite only ids that you read in the texts above.
 - Never present the candidate as a refactoring specialist: the refactor point stays one point among the
   others. Do not move it up, do not name it in the Summary, do not make it the headline.
+- The log at the end of <writing_rules> (section 9) holds his decisions for earlier posts: follow each one that
+  applies to this post, and cite it as "WR9:" and its date only if it is also an id above; else cite the kit ids.
+- His approved choices of earlier posts (<approved_choices_of_earlier_posts>, if given) show how he wants an item
+  of a post handled. When this post asks for the same item and <resume> has the same "now" text, propose the same
+  change with the same words and sources.
+- Each change brings in an item of the targets that its "now" text does not cover yet. Never reword a text for
+  style alone, and never change a point or a sentence that already serves a target: he did not ask for that.
+- When the post names an item that is on a Skills line already, put it first in its line (a replace that keeps
+  the same items) instead of adding it elsewhere.
+- A change must not make its text take more lines on the page: the Summary keeps its length or gets shorter, and a
+  reserve text that takes two lines replaces only a point that takes two lines. A change that adds a line is
+  rejected by the build check.
 - Every text is one line of plain characters. Reply with the JSON object only.
 """
 
@@ -252,7 +264,8 @@ def _section_text(text: str, heading: str) -> str:
 
 
 def build_prompt(
-    root: Path, posting_text: str, analysis: Analysis, resume: str, retrieved: rag.Retrieved | None = None
+    root: Path, posting_text: str, analysis: Analysis, resume: str, retrieved: rag.Retrieved | None = None,
+    past: list["PastChoice"] | None = None,
 ) -> str:
     kit = root / "applications"
     row = lambda r: f"- [{r[1]}] {r[0]}: {r[2]}"
@@ -267,7 +280,107 @@ def build_prompt(
         targets="\n".join(map(row, analysis.targets)),
         others="\n".join(map(row, analysis.others)) or "(none)",
         max_changes=MAX_CHANGES,
+        past=past_block(past or []),
     )
+
+
+# --- his approved choices of earlier posts ------------------------------------------
+
+PAST_K = 8  # approved changes of earlier jobs shown to the model
+PAST_MIN = 0.15  # share of the words of a past change (keyword and new text) that the post must have
+DONE_STAGES = ("applied", "interview", "offer", "rejected", "closed", "pdf sent", "pdf approved", "proposal approved")
+
+
+@dataclass(frozen=True)
+class PastChoice:
+    job: str
+    where: str
+    now: str
+    new: str
+    keyword: str
+    sources: tuple[str, ...]
+
+
+def _words(text: str) -> set[str]:
+    return set(rag.tokenize(text))
+
+
+def _from_notes(job: str, notes: str) -> list[PastChoice]:
+    """Changes of a proposal written by hand in notes.md ("2. Point 6: 'old' -> 'new'"; "3. Skills: 'line' (...)")."""
+    m = re.search(r"(?ms)^## Stage 1: proposal[^\n]*\n(.*?)(?=^## |\Z)", notes.replace("\r\n", "\n"))
+    out = []
+    for line in (m.group(1).splitlines() if m else []):
+        item = re.match(r"^\d+\.\s+([^:]{2,60}?)[.:]\s+(.*)$", line.strip())
+        rest = item.group(2) if item else ""
+        if "->" in rest:
+            before, after = rest.split("->", 1)
+            olds, news = re.findall(r"'([^']{8,})'", before), re.findall(r"'([^']{8,})'", after)
+            now, new = (olds[-1] if olds else ""), (news[0] if news else "")
+        else:
+            quoted = re.findall(r"'([^']{8,})'", rest)
+            now, new = "", (quoted[-1] if quoted else "")
+        if not new:
+            continue
+        if now.endswith("..."):
+            now = ""
+        out.append(PastChoice(job, item.group(1).strip(), now, new, "", ()))
+    return out
+
+
+def past_choices(jobs: Path, exclude: str, tracker_csv: Path | None = None) -> list[PastChoice]:
+    """The changes he approved for earlier jobs: from an approved proposal.json, or (jobs done by hand before the
+    agent) from the proposal in notes.md of a job that went on to a later stage."""
+    stages: dict[str, str] = {}
+    for r in (_tracker_rows(tracker_csv)[1:] if tracker_csv else []):
+        if r:
+            stages[r[0]] = r[HEADER.index("Stage")]
+    found: list[PastChoice] = []
+    for folder in sorted(p for p in Path(jobs).iterdir() if p.is_dir() and p.name != exclude) if Path(jobs).is_dir() else []:
+        data = {}
+        if (folder / "proposal.json").is_file():
+            try:
+                data = json.loads((folder / "proposal.json").read_text(encoding="utf-8-sig"))
+            except ValueError:
+                data = {}
+        if isinstance(data, dict) and data.get("approved") is True:
+            chosen = set(data.get("approved_changes") or [])
+            for n, c in enumerate(data.get("changes", []), 1):
+                if n in chosen and isinstance(c, dict) and c.get("kind") == "replace" and c.get("new"):
+                    found.append(PastChoice(folder.name, str(c.get("where", "")), str(c.get("now", "")),
+                                            str(c["new"]), str(c.get("keyword", "")), tuple(c.get("sources", []))))
+        elif stages.get(folder.name) in DONE_STAGES and (folder / "notes.md").is_file():
+            found += _from_notes(folder.name, _read(folder / "notes.md"))
+    return found
+
+
+def rank_past(choices: list[PastChoice], post: str, k: int = PAST_K) -> list[PastChoice]:
+    words = _words(post)
+    scored = []
+    for c in choices:
+        own = _words(f"{c.keyword} {c.new}")
+        score = len(own & words) / len(own) if own else 0.0
+        if score >= PAST_MIN:
+            scored.append((score, c))
+    scored.sort(key=lambda x: -x[0])
+    out: list[PastChoice] = []
+    for _, c in scored:
+        if all(c.new != o.new for o in out):
+            out.append(c)
+    return out[:k]
+
+
+def past_block(choices: list[PastChoice]) -> str:
+    if not choices:
+        return ""
+    lines = []
+    for c in choices:
+        head = f'- {c.where}: "{c.now}" -> "{c.new}"' if c.now else f'- {c.where}: "{c.new}"'
+        tail = "; ".join(x for x in (f"serves: {c.keyword}" if c.keyword else "",
+                                    f"sources: {', '.join(c.sources)}" if c.sources else "") if x)
+        lines.append(head + (f" ({tail})" if tail else ""))
+    return ("<approved_choices_of_earlier_posts>\nChanges he approved for earlier posts (the base resume may have "
+            "changed since; a \"now\" text that is not in <resume> does not apply as is):\n" + "\n".join(lines)
+            + "\n</approved_choices_of_earlier_posts>\n\n")
 
 
 # --- the source ids of the kit ---------------------------------------------
@@ -374,7 +487,8 @@ def _numbers(text: str) -> set[str]:
 
 
 def check_changes(
-    proposal: Proposal, resume: str, sources: dict[str, Source], shown_ids: set[str] | None = None
+    proposal: Proposal, resume: str, sources: dict[str, Source], shown_ids: set[str] | None = None,
+    post: str | None = None,
 ) -> Proposal:
     """Reject or flag each change. A rejected change is not offered to the candidate.
 
@@ -425,6 +539,8 @@ def check_changes(
                 problems.append('"new" is the same as "now"')
             if known and all(i == BASE for i in known):
                 problems.append("a new text needs a source of the kit, not only the base resume")
+            if change.new and post is not None and not _serves_post(change, post):
+                problems.append("a rewording that brings in no word of the post or its targets: he did not ask for it")
             if change.new:
                 problems += _text_problems(change, summary_text)
                 flags += _text_flags(change, lines, [sources[i].text for i in known])
@@ -442,6 +558,14 @@ def check_changes(
                     problems.append("the refactor point must not move up (owner decision)")
         checked.append(replace(change, flags=tuple(flags), rejected=tuple(problems)))
     return replace(proposal, changes=tuple(checked))
+
+
+def _serves_post(change: Change, post: str) -> bool:
+    """A replace must bring in a word of the post (or its targets), or only reorder the same words (a Skills line)."""
+    old, new = rag.tokenize(change.now), rag.tokenize(change.new)
+    if sorted(old) == sorted(new):
+        return True
+    return bool((set(new) - set(old)) & _words(post))
 
 
 def _text_problems(change: Change, summary_text: str) -> list[str]:
@@ -607,8 +731,12 @@ def run_propose(
         # One query: the post, with the items of the analysis that need a change (they name what to look for).
         query = posting + "\n" + "\n".join(t[0] for t in analysis.targets)
         retrieved = retriever.retrieve([(query, PROPOSE_K)], k_total=PROPOSE_K)
-    proposal = check_changes(ask_proposal(brain, build_prompt(root, posting, analysis, resume, retrieved)), resume,
-                             sources, shown_ids={norm_id(i) for i in retrieved.ids} if retrieved else None)
+    targets_text = "\n".join(" ".join(t) for t in analysis.targets)
+    past = rank_past(past_choices(jobs, app_id, tracker_csv), posting + "\n" + targets_text)
+    prompt = build_prompt(root, posting, analysis, resume, retrieved, past)
+    proposal = check_changes(ask_proposal(brain, prompt), resume, sources,
+                             shown_ids={norm_id(i) for i in retrieved.ids} if retrieved else None,
+                             post=posting + "\n" + targets_text)
 
     _write_section(notes, render_proposal(proposal, analysis.variant, now))
     json_path = folder / "proposal.json"

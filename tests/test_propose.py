@@ -463,3 +463,62 @@ def test_cli_propose(conn, root, monkeypatch, capsys):
     assert cli.cmd_propose(type("A", (), {"job_id": APP_ID, "jobs_dir": None})()) == 0
     out = capsys.readouterr().out
     assert "1 changes, 0 rejected" in out and "question: Q?" in out and "gap: Payments domain." in out
+
+
+# --- his approved choices of earlier posts (M2d review of 2026-12-15) ------------------------------------
+
+def other_job(root, name, proposal=None, notes=None):
+    folder = root / "applications" / "jobs" / name
+    if proposal is not None:
+        write(folder / "proposal.json", json.dumps(proposal))
+    if notes is not None:
+        write(folder / "notes.md", notes)
+    return folder
+
+
+def test_past_choices_from_approved_proposals_and_hand_notes(root):
+    other_job(root, "2026-01-01-a-co-dev", {"approved": True, "approved_changes": [2], "changes": [
+        change(new="Skipped one."), change(where="Skills line 1", now="Languages: Kotlin", new="Languages: Kotlin, Go",
+                                           keyword="Go", sources=["C:Go"])]})
+    other_job(root, "2026-01-02-b-co-dev", {"approved": False, "changes": [change()]})
+    other_job(root, "2026-01-03-c-co-dev", notes="## Stage 1: proposal that Adnan got\n\n"
+              "1. Summary. First sentence 'Engineer focused on tools.' -> 'Engineer focused on agentic development.' "
+              "Third sentence 'Old third sentence here.' -> 'New third sentence here.'\n"
+              "2. Skills: 'AI tools: GitHub Copilot, Cursor, Claude Code' (Copilot first).\n\n## Stage 2\n")
+    csv = root / "applications" / "tracker.csv"
+    row = {name: "" for name in tracker.HEADER} | {"ID": "2026-01-03-c-co-dev", "Stage": "applied"}
+    csv.write_text(csv.read_text(encoding="utf-8") + ",".join(f'"{row[h]}"' for h in tracker.HEADER) + "\r\n",
+                   encoding="utf-8")
+    found = propose.past_choices(root / "applications" / "jobs", APP_ID, csv)
+    assert [(c.job[:10], c.where, c.now, c.new) for c in found] == [
+        ("2026-01-01", "Skills line 1", "Languages: Kotlin", "Languages: Kotlin, Go"),
+        ("2026-01-03", "Summary", "Engineer focused on tools.", "Engineer focused on agentic development."),
+        ("2026-01-03", "Skills", "", "AI tools: GitHub Copilot, Cursor, Claude Code")]
+    ranked = propose.rank_past(found, "We use GitHub Copilot and agentic development.")
+    assert [c.where for c in ranked] == ["Summary", "Skills"]  # the share of their words in the post
+    block = propose.past_block(ranked)
+    assert block.startswith("<approved_choices_of_earlier_posts>") and '"Engineer focused on tools." -> ' in block
+
+
+def test_prompt_shows_the_past_choices_and_the_new_rules(conn, root):
+    other_job(root, "2026-01-01-a-co-dev", {"approved": True, "approved_changes": [1], "changes": [
+        change(new="Consolidated conventions into one engineering standard that 3 teams adopted.")]})
+    result, brain = run(conn, root, reply(change()))
+    prompt = brain.prompts[0]
+    assert "<approved_choices_of_earlier_posts>" in prompt and "3 teams adopted" in prompt
+    assert "Never reword a text for\n  style alone" in prompt and "put it first in its line" in prompt
+    assert "section 9" in prompt and "adds a line is\n  rejected" in prompt
+    assert len(result.proposal.accepted) == 1
+
+
+def test_a_rewording_without_a_word_of_the_post_is_rejected(root):
+    resume = propose.strip_resume(RESUME)
+    sources = propose.kit_sources(POINTS, FACTS)
+    style = change(now="Shipped accessible Compose features in a 800+ module monorepo.",
+                   new="Delivered accessible Compose features in a 800+ module monorepo.", sources=["A1-01"])
+    order = change(where="Point 1", now="Shipped accessible Compose features in a 800+ module monorepo.",
+                   new="Shipped Compose accessible features in a 800+ module monorepo.", sources=["A1-01"])
+    p = propose.check_changes(propose.parse_proposal(reply(style, change(), order)), resume, sources,
+                              post="Set engineering standards. Build apps.")
+    assert [c.where for c in p.accepted] == ["Point 4 of the first job"]
+    assert "a rewording that brings in no word of the post" in p.rejected[0].rejected[0]
