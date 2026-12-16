@@ -362,6 +362,31 @@ def cmd_approve(a: argparse.Namespace) -> int:
     return 0 if result.ready else 2
 
 
+def cmd_fill(a: argparse.Namespace) -> int:
+    from . import fill  # Playwright is imported only when the browser opens
+
+    try:
+        s = _search_root()
+        if s.data_dir is None:
+            raise ConfigError("The form filler keeps its browser profile and the Review 2 files in the private data "
+                              "folder, which is not configured.")
+        conn = db.connect(s.db_path)
+        folder = review._folder(s.job_search_root, a.job_id, a.jobs_dir)
+        result, path = fill.run_fill(conn, s.data_dir, folder, a.job_id, load_profile(s.profile_path),
+                                     dry_run=a.dry_run, keep_open=not a.close, headless=a.headless)
+    except (ConfigError, fit.FitError, fill.FillError, ProfileError) as e:
+        print(f"fill: ERROR {e}")
+        return 1
+    filled = sum(f.status == "filled" for f in result.fields)
+    wrong = [f for f in result.fields if f.status == "mismatch"]
+    print(f"{a.job_id}: {filled} of {len(result.fields)} fields filled, {len(wrong)} differ, {len(result.stops)} "
+          f"stops{' (dry run: nothing can be sent from it)' if result.dry_run else ''}")
+    for f in wrong:
+        print(f"differs: {f.label[:60]}: {f.why}")
+    print(f"review 2: {path}")
+    return 0
+
+
 def cmd_serve(a: argparse.Namespace) -> int:
     from .web import serve  # FastAPI and uvicorn are imported only here: the other commands do not need them
 
@@ -496,6 +521,14 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--skip", help="numbers of the changes to leave out, for example 2")
     s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
     s.set_defaults(fn=cmd_approve)
+    s = sub.add_parser("fill", help="fill the application form in Chrome up to Review 2 (never submits)")
+    s.add_argument("job_id")
+    s.add_argument("--dry-run", action="store_true",
+                   help="any stage, standing and bank answers only (unapproved drafts stay empty); for a test")
+    s.add_argument("--close", action="store_true", help="close the browser after the screenshots (default: it stays open for you)")
+    s.add_argument("--headless", action="store_true", help="no browser window (tests)")
+    s.add_argument("--jobs-dir", type=Path, help="folder of the job folders, if not the one of the workspace")
+    s.set_defaults(fn=cmd_fill)
     s = sub.add_parser("serve", help="the dashboard: queue and Review 1 cards in a phone-friendly web page")
     s.add_argument("--port", type=int, default=8765)
     s.add_argument("--lan", action="store_true", help="serve on the home network address (an access token is required)")

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply: Mobile Engineer at Example Co</title>
+<style>
+  .opts { border: 1px solid #999; } .hidden { display: none; } label { display: block; margin-top: 8px; }
+  .yn button.active { background: #333; color: #fff; }
+</style>
+</head>
+<body>
+<!-- A made-up form with the widgets of Greenhouse and Ashby forms: plain inputs, a react-select style combobox,
+     a native select, a radio group, Yes/No buttons, a checkbox group, a consent box, a file picker, a hidden
+     CAPTCHA frame and a submit button. Every value is invented. -->
+<form id="app" onsubmit="document.body.dataset.sent = 'yes'; return false;">
+  <label for="first_name">First Name*</label><input id="first_name" required>
+  <label for="last_name">Last Name*</label><input id="last_name" required>
+  <label for="email">Email*</label><input id="email" type="email" required>
+  <label for="phone">Phone</label><input id="phone" type="tel">
+
+  <label for="resume">Resume/CV*</label><input id="resume" type="file" accept=".pdf" required>
+
+  <div class="field">
+    <label id="q1-label" for="q1">Will you now or in the future require sponsorship to work in Canada?*</label>
+    <div class="select__container">
+      <input id="q1" role="combobox" aria-labelledby="q1-label" aria-required="true" autocomplete="off">
+      <div class="select__single-value" id="q1-value"></div>
+      <div class="opts hidden" id="q1-opts" role="listbox">
+        <div role="option">Yes</div><div role="option">No</div>
+      </div>
+    </div>
+  </div>
+
+  <label for="country">Country*</label>
+  <select id="country" required><option value="">Select...</option><option>United States</option><option>Canada</option></select>
+
+  <fieldset><legend>Are you legally authorized to work in Canada?*</legend>
+    <label><input type="radio" name="auth" value="y" required> Yes</label>
+    <label><input type="radio" name="auth" value="n"> No</label>
+  </fieldset>
+
+  <div class="entry"><label>Are you open to working on site?*</label>
+    <div class="yn"><button type="button">Yes</button><button type="button">No</button></div></div>
+
+  <fieldset><legend>Which areas interest you?</legend>
+    <label><input type="checkbox" name="areas" value="a"> Mobile</label>
+    <label><input type="checkbox" name="areas" value="b"> Backend</label>
+  </fieldset>
+
+  <label for="why">Why do you want to work here?*</label><textarea id="why" maxlength="40" required></textarea>
+  <label for="pizza">Favourite pizza topping*</label><input id="pizza" required>
+
+  <label><input type="checkbox" id="consent" required> I agree to the privacy policy*</label>
+
+  <iframe title="captcha" src="about:blank#recaptcha" style="width:0;height:0;border:0"></iframe>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+  const box = document.getElementById('q1'), opts = document.getElementById('q1-opts');
+  box.addEventListener('click', () => opts.classList.remove('hidden'));
+  box.addEventListener('input', () => opts.classList.remove('hidden'));
+  opts.querySelectorAll('[role=option]').forEach(o => o.addEventListener('click', () => {
+    document.getElementById('q1-value').textContent = o.textContent; box.value = ''; opts.classList.add('hidden'); }));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') opts.classList.add('hidden'); });
+  document.querySelectorAll('.yn button').forEach(b => b.addEventListener('click', () => {
+    b.parentElement.querySelectorAll('button').forEach(x => x.classList.remove('active')); b.classList.add('active'); }));
+</script>
+</body>
+</html>

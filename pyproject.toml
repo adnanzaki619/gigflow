@@ -19,7 +19,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27,<1"]
-embeddings = ["fastembed==0.10.0"]  # a light ONNX runtime (no torch); the model is cached in the private data folder
+embeddings = ["fastembed==0.10.0"]
+fill = ["playwright>=1.49,<2"]  # drives the installed Chrome (channel "chrome"): no browser download  # a light ONNX runtime (no torch); the model is cached in the private data folder
 
 [project.scripts]
 job-agent = "job_agent.cli:main"

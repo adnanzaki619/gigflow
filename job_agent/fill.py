@@ -1,0 +1,624 @@
+"""The form filler (M4): fill the application form of one job in a browser, up to the Review 2 card.
+
+It drives his installed Chrome (Playwright, `channel="chrome"`) with a dedicated profile in the private data
+folder. It fills what is decided: the approved answers of Review 1 (answers.json) and, for a question that the
+saved form did not list (the voluntary questions, for example), a standing answer of the profile. It STOPS and
+lists for him, without touching them:
+
+- the file picker (he attaches the PDF himself),
+- consent boxes (his Submit click on the form accepts them; they are listed on the Review 2 card),
+- passwords, codes, CAPTCHA, account creation and sign-in walls,
+- a required field without a decided answer, and an answer that the form would cut (longer than its limit),
+- the final Submit. The filler never clicks a submit button: the one click helper refuses it.
+
+After filling it reads every field back, takes full-page screenshots and writes `review2.json` into the private
+data folder (`review2\\<job>\\`). The browser stays open for him unless told to close.
+
+Boards: Greenhouse and Ashby (public forms, no sign-in). Other boards are refused.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import urllib.parse
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from . import formanswers as fa
+from .db import add_event
+
+REVIEW2 = "review2"
+PROFILE_DIR = "browser-profile"
+READY_STAGE = "pdf approved"  # a real fill needs the approved PDF and answers
+SUBMIT_WORDS = re.compile(r"(?i)\b(submit|send|apply|finish|complete)\b")
+
+
+class FillError(Exception):
+    pass
+
+
+# --- which board, which page ------------------------------------------------------------------------
+
+_GH = re.compile(r"greenhouse\.io/(?:embed/job_app\?for=)?([A-Za-z0-9_-]+)/jobs/(\d+)")
+_GH_EMBED = re.compile(r"greenhouse\.io/embed/job_app\?(.+)")
+_ASHBY = re.compile(r"jobs\.ashbyhq\.com/([A-Za-z0-9_.-]+)/([0-9a-fA-F-]{36})")
+
+
+def form_target(url: str, board_hint: str = "") -> tuple[str, str]:
+    """(board, address of the form page) for a Greenhouse or Ashby link; FillError for other boards.
+
+    `board_hint` is the board line of form.json, for example "Greenhouse (samsara)", when the link is a company page
+    with gh_jid=."""
+    if m := _ASHBY.search(url):
+        return "ashby", f"https://jobs.ashbyhq.com/{m.group(1)}/{m.group(2)}/application"
+    gh_board, gh_id = "", ""
+    if m := _GH.search(url):
+        gh_board, gh_id = m.group(1), m.group(2)
+    elif m := _GH_EMBED.search(url):
+        q = urllib.parse.parse_qs(m.group(1))
+        gh_board, gh_id = (q.get("for") or [""])[0], (q.get("token") or [""])[0]
+    else:
+        gh_id = (urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("gh_jid") or [""])[0]
+        if h := re.match(r"Greenhouse \(([A-Za-z0-9_-]+)\)", board_hint):
+            gh_board = h.group(1)
+    if gh_board and gh_id.isdigit():
+        return "greenhouse", f"https://job-boards.greenhouse.io/embed/job_app?for={gh_board}&token={gh_id}"
+    raise FillError("The form filler knows Greenhouse and Ashby forms only; this link is neither (or the board name "
+                    "is unknown): fill this form by hand.")
+
+
+# --- what to fill -----------------------------------------------------------------------------------
+
+@dataclass
+class Planned:
+    """A decided answer for one question of the form."""
+    label: str
+    kind: str
+    value: str
+    source: str  # approved, standing, bank
+    limit: int = 0
+    stop: str = ""  # why the filler leaves the field to him (file, consent, needs him)
+
+
+def _key(label: str) -> str:
+    return fa._norm(re.sub(r"\*", " ", label))
+
+
+def plan_from_answers(answers: dict[str, Any], pdf: str) -> dict[str, Planned]:
+    """The approved answers of Review 1, keyed by normalized label."""
+    out: dict[str, Planned] = {}
+    for f in answers.get("fields", []):
+        label, kind, answer = str(f.get("field", "")), str(f.get("kind", "")), str(f.get("answer", ""))
+        stop = ""
+        if kind == "file" or answer.startswith("(file)"):
+            stop, answer = "file picker: he attaches the file himself", (pdf if "resume" in label.lower() or
+                                                                          "cv" in label.lower() else answer)
+        elif f.get("needs_person"):
+            stop = f"needs him: {f['needs_person']}"
+        out[_key(label)] = Planned(label, kind, answer, "approved", int(f.get("limit") or 0), stop)
+    return out
+
+
+def plan_dry_run(form: fa.Form, conn: sqlite3.Connection, profile: dict[str, Any], now: datetime,
+                 pdf: str) -> dict[str, Planned]:
+    """For a dry run without an approved package: standing and bank answers only; a draft is not approved, so its
+    field is left empty and listed."""
+    rows, _, _ = fa.resolve(form, conn, profile, now, use_bank=True)
+    out: dict[str, Planned] = {}
+    for r in rows:
+        f = r.field
+        stop = ""
+        value = r.answer
+        if f.kind == "file":
+            stop, value = "file picker: he attaches the file himself", (pdf if re.search(r"(?i)resume|cv", f.label) else "")
+        elif r.needs:
+            stop = f"needs him: {r.needs}"
+        elif r.source not in ("standing", "bank"):
+            stop = "no approved answer (dry run: drafts are not approved)" if f.required else ""
+            value = ""
+        out[_key(f.label)] = Planned(f.label, f.kind, value, r.source, f.limit, stop)
+    return out
+
+
+# --- the page side (a small interface, so the logic is testable without a browser) ----------------------
+
+SCAN_JS = r"""
+() => {
+  const vis = el => { if (!el) return false; const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
+    return (r.width > 0 || r.height > 0) && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const txt = el => (el ? (el.innerText || el.textContent || '') : '').replace(/\s+/g, ' ').trim();
+  let n = 0;
+  const key = el => { if (!el.dataset.jaKey) el.dataset.jaKey = 'k' + (++n) + '-' + Math.random().toString(36).slice(2, 6); return el.dataset.jaKey; };
+  const labelOf = el => {
+    if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l && txt(l)) return txt(l); }
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb) { const t = lb.split(/\s+/).map(i => txt(document.getElementById(i))).join(' ').trim(); if (t) return t; }
+    if (el.getAttribute('aria-label')) return el.getAttribute('aria-label').trim();
+    const wrap = el.closest('label'); if (wrap && txt(wrap)) return txt(wrap);
+    return upLabel(el);
+  };
+  const upLabel = el => {  // the nearest label or legend of a container above the element
+    let p = el.parentElement;
+    for (let i = 0; p && i < 6; i++, p = p.parentElement) {
+      const l = p.querySelector(':scope > label, :scope > legend, :scope > div > label');
+      if (l && !l.contains(el) && txt(l)) return txt(l);
+    }
+    return '';
+  };
+  const required = (el, label) => !!(el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label));
+  const out = [];
+  const groups = {};
+  for (const el of document.querySelectorAll('input, textarea, select')) {
+    const type = (el.getAttribute('type') || el.tagName).toLowerCase();
+    if (['hidden', 'submit', 'button', 'image', 'reset', 'search'].includes(type)) continue;
+    if (type !== 'file' && !vis(el) && !(type === 'checkbox' || type === 'radio')) continue;
+    if ((type === 'checkbox' || type === 'radio') && !vis(el) && !vis(el.closest('label') || el.parentElement)) continue;
+    if (type === 'radio' || (type === 'checkbox' && el.name && document.querySelectorAll('input[type=checkbox][name="' + CSS.escape(el.name) + '"]').length > 1)) {
+      const fs = el.closest('fieldset');
+      const g = el.name || (fs ? key(fs) : key(el));
+      if (!groups[g]) {
+        const legend = fs ? txt(fs.querySelector('legend')) : '';
+        groups[g] = {key: '', label: legend || upLabel(el.closest('label') || el), tag: 'group', type, required: false,
+                     options: [], value: '', maxlength: 0};
+        out.push(groups[g]);
+      }
+      const opt = labelOf(el);
+      groups[g].options.push({key: key(el), label: opt, checked: el.checked});
+      groups[g].required = groups[g].required || el.required;
+      if (el.checked) groups[g].value = (groups[g].value ? groups[g].value + '; ' : '') + opt;
+      continue;
+    }
+    const label = labelOf(el);
+    const role = el.getAttribute('role') || '';
+    let value = el.value || '';
+    let options = [];
+    if (el.tagName === 'SELECT') { options = [...el.options].map(o => ({key: '', label: txt(o), checked: o.selected})).filter(o => o.label);
+      value = el.selectedIndex >= 0 && el.value ? txt(el.options[el.selectedIndex]) : ''; }
+    if (role === 'combobox') {  // react-select and similar: the chosen value is shown next to the input
+      const box = el.closest('[class*="container"], [class*="select"], [class*="Select"]') || el.parentElement;
+      const shown = txt(box).replace(label, '').trim();
+      value = value || shown;
+    }
+    if (type === 'checkbox') value = el.checked ? 'checked' : '';
+    out.push({key: key(el), label, tag: el.tagName.toLowerCase(), type: role === 'combobox' ? 'combobox' : type,
+              required: required(el, label), options, value, maxlength: el.maxLength > 0 ? el.maxLength : 0,
+              accept: el.getAttribute('accept') || ''});
+  }
+  // Yes / No buttons (Ashby): a container with exactly the buttons Yes and No.
+  for (const box of document.querySelectorAll('div, fieldset')) {
+    const buttons = [...box.querySelectorAll(':scope > button')];
+    if (buttons.length === 2 && buttons.map(b => txt(b)).join('/') === 'Yes/No' && vis(box)) {
+      const label = upLabel(box);
+      const chosen = buttons.find(b => b.getAttribute('aria-pressed') === 'true' || /active|selected/i.test(b.className));
+      out.push({key: '', label, tag: 'buttons', type: 'yesno', required: /\*\s*$/.test(label),
+                options: buttons.map(b => ({key: key(b), label: txt(b), checked: b === chosen})),
+                value: chosen ? txt(chosen) : '', maxlength: 0});
+    }
+  }
+  const blockers = [];
+  if ([...document.querySelectorAll('input[type=password]')].some(vis)) blockers.push(['password', 'a password field']);
+  for (const f of document.querySelectorAll('iframe')) {
+    const src = f.getAttribute('src') || '';
+    if (/recaptcha|hcaptcha|challenges\.cloudflare|turnstile|arkoselabs|funcaptcha/i.test(src))
+      blockers.push([vis(f) ? 'captcha' : 'captcha-on-submit', /recaptcha/i.test(src) ? 'reCAPTCHA' : /hcaptcha/i.test(src) ? 'hCaptcha' : 'a CAPTCHA']);
+  }
+  if (document.querySelector('.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]') && !blockers.some(b => b[0].startsWith('captcha')))
+    blockers.push(['captcha-on-submit', 'a CAPTCHA (it may appear when the form is sent)']);
+  const body = txt(document.body).slice(0, 20000);
+  if (/create (an )?account|sign up to apply|create your (candidate )?profile/i.test(body) && blockers.some(b => b[0] === 'password'))
+    blockers.push(['account', 'the site asks to create an account']);
+  if (/verification code|one-time (pass)?code|enter the code we sent/i.test(body)) blockers.push(['code', 'a verification code']);
+  const submits = [...document.querySelectorAll('button, input[type=submit]')].filter(b => vis(b) &&
+     ((b.getAttribute('type') || '').toLowerCase() === 'submit' || /^(submit|apply|send)/i.test(txt(b) || b.value || '')))
+     .map(b => txt(b) || b.value || 'Submit');
+  return {fields: out, blockers, submits, url: location.href, title: document.title};
+}
+"""
+
+
+class Page:
+    """What the filler needs from a browser page. `PlaywrightPage` is the real one; tests give a fake."""
+
+    def scan(self) -> dict[str, Any]: ...
+    def fill(self, key: str, value: str) -> None: ...
+    def select(self, key: str, option: str) -> None: ...
+    def check(self, key: str) -> None: ...
+    def click(self, key: str) -> None: ...
+    def combobox_options(self, key: str, typed: str) -> list[str]: ...
+    def combobox_choose(self, key: str, option: str) -> None: ...
+    def screenshot(self, path: Path) -> None: ...
+
+
+class PlaywrightPage(Page):
+    def __init__(self, page: Any):
+        self.page = page
+
+    def _loc(self, key: str):
+        return self.page.locator(f'[data-ja-key="{key}"]')
+
+    def scan(self) -> dict[str, Any]:
+        return self.page.evaluate(SCAN_JS)
+
+    def fill(self, key: str, value: str) -> None:
+        self._loc(key).fill(value)
+
+    def select(self, key: str, option: str) -> None:
+        self._loc(key).select_option(label=option)
+
+    def check(self, key: str) -> None:
+        loc = self._loc(key)
+        try:
+            loc.check(timeout=3000)
+        except Exception:  # noqa: BLE001 - a styled box hides the input: its label takes the click
+            loc.check(force=True)
+
+    def click(self, key: str) -> None:
+        loc = self._loc(key)
+        info = loc.evaluate("b => [b.getAttribute('type') || '', (b.innerText || b.value || '').trim(), b.getAttribute('role') || '']")
+        refuse_submit(*info)
+        loc.click()
+
+    def combobox_options(self, key: str, typed: str) -> list[str]:
+        loc = self._loc(key)
+        loc.click()
+        if typed:
+            loc.fill(typed)
+        self.page.wait_for_timeout(900)
+        texts = self.page.locator("[role=option]").all_inner_texts()
+        return [" ".join(t.split()) for t in texts if t.strip()]
+
+    def combobox_choose(self, key: str, option: str) -> None:
+        opts = self.page.locator("[role=option]")
+        for i in range(opts.count()):
+            if " ".join(opts.nth(i).inner_text().split()) == option:
+                opts.nth(i).click()
+                return
+        self.page.keyboard.press("Escape")
+        raise FillError(f"option not found: {option}")
+
+    def escape(self) -> None:
+        self.page.keyboard.press("Escape")
+
+    def screenshot(self, path: Path) -> None:
+        self.page.screenshot(path=str(path), full_page=True)
+
+
+def refuse_submit(type_: str, text: str, role: str = "") -> None:
+    """The one guard of every click: never a submit button, never a button that sends the form."""
+    if role == "option":
+        return
+    if type_.lower() == "submit" or (SUBMIT_WORDS.search(text or "") and text.strip().lower() not in ("yes", "no")):
+        raise FillError(f"refused to click '{text or type_}': the final Submit is his click")
+
+
+# --- filling -----------------------------------------------------------------------------------------
+
+@dataclass
+class FieldResult:
+    label: str
+    kind: str
+    required: bool
+    expected: str
+    actual: str = ""
+    source: str = ""
+    status: str = ""  # filled, left, stopped, mismatch
+    why: str = ""
+    ref: str = ""  # the page key of the field, to read it back
+
+
+@dataclass
+class Review2:
+    job: str
+    made_on: str
+    board: str
+    url: str
+    dry_run: bool
+    pdf: str
+    fields: list[FieldResult] = field(default_factory=list)
+    stops: list[dict[str, str]] = field(default_factory=list)
+    consent: list[str] = field(default_factory=list)
+    submit: str = ""
+    screenshots: list[str] = field(default_factory=list)
+    submitted: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["fields"] = [asdict(f) for f in self.fields]
+        return d
+
+
+_CONSENT = re.compile(r"(?i)\b(acknowledge|consent|i agree|agree to|certify|privacy (?:policy|notice)|processing of personal|"
+                      r"terms and conditions|i understand|i confirm|confirm that|attest)\b")
+
+
+def _scan_kind(q: dict[str, Any]) -> str:
+    t = q.get("type", "")
+    if t == "file":
+        return "file"
+    if t in ("textarea",):
+        return "long"
+    if t in ("select", "select-one", "combobox", "radio"):
+        return "select"
+    if t == "checkbox" and q.get("tag") == "group":
+        return "multiselect"
+    if t in ("checkbox", "yesno"):
+        return "boolean"
+    if t == "date":
+        return "date"
+    return "text"
+
+
+def _match(label: str, plan: dict[str, Planned]) -> Planned | None:
+    k = _key(label)
+    if not k:
+        return None
+    if k in plan:
+        return plan[k]
+    for pk, p in plan.items():
+        if pk and (k.startswith(pk) or pk.startswith(k)) and min(len(k), len(pk)) >= 8:
+            return p
+    best, score = None, 0.0
+    for pk, p in plan.items():
+        s = fa.similarity(k, pk)
+        if s > score:
+            best, score = p, s
+    return best if score >= 0.75 else None
+
+
+def _choose(options: list[str], value: str, kind: str = "select") -> str:
+    """The option that says `value` (exact, then the matching rules of the standing answers)."""
+    f = fa.Field(0, "", "", kind, False, tuple(options))
+    chosen, flag = fa.pick_option(f, value)
+    return "" if flag or chosen not in options else chosen
+
+
+def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now: datetime, review: Review2,
+              pause: Callable[[], None] = lambda: None) -> Review2:
+    scan = page.scan()
+    for kind, what in scan.get("blockers", []):
+        if kind == "captcha-on-submit":
+            review.stops.append({"kind": "captcha", "label": what, "why": "it may appear on submit: he solves it"})
+        else:
+            review.stops.append({"kind": kind, "label": what, "why": "the filler stops here: he does this himself"})
+    if any(k in ("password", "account", "code", "captcha") for k, _ in scan.get("blockers", [])):
+        return review  # a sign-in wall or a visible CAPTCHA: nothing is filled
+    review.submit = " / ".join(dict.fromkeys(scan.get("submits", []))) or "Submit"
+    for q in scan.get("fields", []):
+        label = re.sub(r"\s*\*\s*$", "", q.get("label") or "").strip()
+        kind = _scan_kind(q)
+        options = [o["label"] for o in q.get("options", [])]
+        ref = q.get("key") or (q.get("options") or [{}])[0].get("key", "")
+        res = FieldResult(label or "(no label)", kind, bool(q.get("required")), "", ref=ref)
+        review.fields.append(res)
+        p = _match(label, plan)
+        if p is None:  # a question the saved form did not list: a standing answer of the profile, if any
+            st = fa.standing_answer(fa.Field(0, label, q.get("type", ""), kind, res.required, tuple(options)), profile, now) \
+                if label else None
+            if st is not None and kind == "file":
+                p = Planned(label, kind, "", "standing", stop="file picker: he attaches the file himself")
+            elif st is not None:
+                p = Planned(label, kind, st.answer, "standing", stop=f"needs him: {st.needs}" if st.needs else "")
+        if kind == "file":
+            res.status, res.why = "stopped", "file picker: he attaches the file himself"
+            res.expected = (p.value if p else "") or (review.pdf if re.search(r"(?i)resume|\bcv\b", label) else "")
+            review.stops.append({"kind": "file", "label": res.label, "why": f"attach: {res.expected or 'the file'}"})
+            continue
+        if _CONSENT.search(label) and kind in ("boolean", "select", "multiselect"):
+            res.status, res.why = "stopped", "consent: his Submit click accepts it; he ticks it himself"
+            review.consent.append(label)
+            review.stops.append({"kind": "consent", "label": res.label, "why": res.why})
+            continue
+        if p is None:
+            res.status = "stopped" if res.required else "left"
+            res.why = "required field without a decided answer" if res.required else "optional; no answer"
+            if res.required:
+                review.stops.append({"kind": "unknown", "label": res.label, "why": res.why})
+            continue
+        res.expected, res.source = p.value, p.source
+        if p.stop:
+            res.status, res.why = "stopped", p.stop
+            review.stops.append({"kind": "needs", "label": res.label, "why": p.stop})
+            continue
+        if not p.value:
+            res.status, res.why = "left", "empty by decision"
+            continue
+        limit = q.get("maxlength") or p.limit
+        if limit and len(p.value) > limit:
+            res.status, res.why = "stopped", f"{len(p.value)} characters; the field takes {limit}"
+            review.stops.append({"kind": "limit", "label": res.label, "why": res.why})
+            continue
+        try:
+            _act(page, q, kind, p.value, options)
+            res.status = "filled"
+        except FillError as e:
+            res.status, res.why = "stopped", str(e)
+            review.stops.append({"kind": "widget", "label": res.label, "why": str(e)})
+        pause()
+    # read back what the page shows now
+    after = {}
+    for q in page.scan().get("fields", []):
+        after[q.get("key") or (q.get("options") or [{}])[0].get("key", "")] = q
+    for res in review.fields:
+        q = after.get(res.ref)
+        res.actual = q.get("value", "") if q else res.actual
+        if res.status == "filled" and not _same(res.expected, res.actual, res.kind):
+            res.status, res.why = "mismatch", f"the page shows '{res.actual[:80]}'"
+    return review
+
+
+def _same(expected: str, actual: str, kind: str) -> bool:
+    e, a = " ".join(expected.split()).lower(), " ".join(actual.split()).lower()
+    if kind == "boolean" and a in ("checked", "yes") and e in ("yes", "checked"):
+        return True
+    return bool(a) and (e == a or e in a or (kind in ("select", "multiselect", "location") and a.startswith(e[:12])))
+
+
+def _act(page: Page, q: dict[str, Any], kind: str, value: str, options: list[str]) -> None:
+    t = q.get("type", "")
+    key = q.get("key", "")
+    if t in ("text", "email", "tel", "url", "number", "textarea", "input", "date") or (t == "" and key):
+        page.fill(key, value)
+        return
+    if t in ("select", "select-one"):
+        option = _choose(options, value) or value
+        if option not in options:
+            raise FillError(f"no option says '{value}'")
+        page.select(key, option)
+        return
+    if t == "combobox":
+        typed = value if kind != "select" or len(value) > 3 else ""
+        found = page.combobox_options(key, "")
+        option = _choose(found, value) if found else ""
+        if not option:
+            found = page.combobox_options(key, typed[:40])
+            option = _choose(found, value) or next((o for o in found if o.lower().startswith(value.lower()[:20])), "")
+        if not option:
+            if hasattr(page, "escape"):
+                page.escape()
+            raise FillError(f"no option says '{value}'" + (f" (options: {', '.join(found[:6])})" if found else ""))
+        page.combobox_choose(key, option)
+        return
+    if t in ("radio", "yesno"):
+        option = _choose(options, value)
+        if not option:
+            raise FillError(f"no option says '{value}'")
+        target = next(o for o in q["options"] if o["label"] == option)
+        (page.click if t == "yesno" else page.check)(target["key"])
+        return
+    if t == "checkbox" and q.get("tag") == "group":
+        wanted = [w.strip() for w in re.split(r";|,", value) if w.strip()]
+        for w in wanted:
+            option = _choose(options, w, "multiselect")
+            if not option:
+                raise FillError(f"no option says '{w}'")
+            page.check(next(o for o in q["options"] if o["label"] == option)["key"])
+        return
+    if t == "checkbox":
+        if value.strip().lower() in ("yes", "true", "checked"):
+            page.check(key)
+        return
+    raise FillError(f"unknown kind of field ({t})")
+
+
+# --- running ------------------------------------------------------------------------------------------
+
+def review_dir(data_dir: Path, app_id: str) -> Path:
+    return Path(data_dir) / REVIEW2 / app_id
+
+
+def save_review(data_dir: Path, review: Review2) -> Path:
+    folder = review_dir(data_dir, review.job)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "review2.json"
+    path.write_bytes((json.dumps(review.to_dict(), indent=2, ensure_ascii=True) + "\n").encode("utf-8"))
+    return path
+
+
+def load_review(data_dir: Path, app_id: str) -> dict[str, Any] | None:
+    path = review_dir(data_dir, app_id) / "review2.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def prepare_plan(conn: sqlite3.Connection, folder: Path, app_id: str, profile: dict[str, Any], now: datetime,
+                 dry_run: bool) -> tuple[str, str, str, dict[str, Planned]]:
+    """(board, form page, PDF to attach, plan). A real fill needs stage 'pdf approved' and approved answers."""
+    row = conn.execute("SELECT stage FROM applications WHERE id = ?", (app_id,)).fetchone()
+    stage = row["stage"] if row else ""
+    form_path, answers_path = folder / "form.json", folder / "answers.json"
+    form = fa.form_from_dict(json.loads(form_path.read_text(encoding="utf-8-sig"))) if form_path.is_file() else None
+    answers = json.loads(answers_path.read_text(encoding="utf-8-sig")) if answers_path.is_file() else {}
+    posting = fa._read(folder / "posting.md")
+    url = (form.page if form and form.page else "") or fa.posting_url(posting)
+    board, page_url = form_target(url, form.board if form else "")
+    pdfs = sorted(folder.glob("*.pdf"))
+    pdf = str(pdfs[0]) if pdfs else ""
+    if dry_run:
+        if form is None or not form.fields:
+            raise FillError("No form.json with fields: run `job-agent answers` first.")
+        return board, page_url, pdf, plan_dry_run(form, conn, profile, now, pdf)
+    if stage != READY_STAGE:
+        raise FillError(f"{app_id} is at stage '{stage or 'none'}': the form is filled only after the PDF is approved "
+                        f"(stage '{READY_STAGE}'). For a test without sending anything, use --dry-run.")
+    if answers.get("approved") is not True:
+        raise FillError("answers.json is not approved: approve Review 1 first.")
+    if not pdf:
+        raise FillError("No final PDF in the job folder.")
+    return board, page_url, pdf, plan_from_answers(answers, pdf)
+
+
+def run_fill(conn: sqlite3.Connection, data_dir: Path, folder: Path, app_id: str, profile: dict[str, Any], *,
+             dry_run: bool = False, keep_open: bool = True, headless: bool = False, now: datetime | None = None,
+             open_page: Callable[..., Any] | None = None, log: Callable[[str], None] = print) -> tuple[Review2, Path]:
+    """Fill the form of one job up to Review 2. Never submits."""
+    now = now or datetime.now()
+    board, page_url, pdf, plan = prepare_plan(conn, folder, app_id, profile, now, dry_run)
+    review = Review2(app_id, f"{now:%Y-%m-%d %H:%M}", board, page_url, dry_run, pdf)
+    out = review_dir(data_dir, app_id)
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("page-*.png"):
+        old.unlink()
+    with (open_page or open_browser)(data_dir, page_url, headless=headless, keep_open=keep_open, log=log) as page:
+        fill_form(page, plan, profile, now, review)
+        shot = out / "page-1.png"
+        page.screenshot(shot)
+        review.screenshots.append(str(shot))
+        path = save_review(data_dir, review)
+        with conn:
+            add_event(conn, app_id, "review2", f"{'dry run; ' if dry_run else ''}{sum(f.status == 'filled' for f in review.fields)} "
+                                               f"filled, {len(review.stops)} stops")
+        log(f"Review 2 ready: {path}")
+        for s in review.stops:
+            log(f"STOP ({s['kind']}): {s['label']}: {s['why']}")
+        log(f"The final Submit ('{review.submit}') is his click. The filler never clicks it.")
+    return review, path
+
+
+class open_browser:
+    """His installed Chrome with the dedicated profile of the private data folder (no browser download)."""
+
+    def __init__(self, data_dir: Path, url: str, *, headless: bool = False, keep_open: bool = True,
+                 log: Callable[[str], None] = print):
+        self.data_dir, self.url, self.headless, self.keep_open, self.log = Path(data_dir), url, headless, keep_open, log
+
+    def __enter__(self) -> PlaywrightPage:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            raise FillError("Playwright is not installed: pip install \"job-agent[fill]\" (no browser download: "
+                            "it drives the installed Chrome).") from None
+        self._pw = sync_playwright().start()
+        profile = self.data_dir / PROFILE_DIR
+        profile.mkdir(parents=True, exist_ok=True)
+        self._ctx = self._pw.chromium.launch_persistent_context(
+            str(profile), channel="chrome", headless=self.headless, viewport={"width": 1280, "height": 900},
+            accept_downloads=False)
+        page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+        page.goto(self.url, wait_until="domcontentloaded", timeout=60000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=15000)
+        except Exception:  # noqa: BLE001 - a page that keeps a connection open is fine
+            pass
+        self.page = page
+        return PlaywrightPage(page)
+
+    def __exit__(self, *exc: Any) -> None:
+        try:
+            if self.keep_open and not exc[0]:
+                self.log("The browser stays open: attach the PDF, tick the consent boxes, check every field, "
+                         "and click Submit yourself. Close the window when you are done.")
+                self.page.wait_for_event("close", timeout=0)
+        except Exception:  # noqa: BLE001 - he closed the browser
+            pass
+        finally:
+            try:
+                self._ctx.close()
+            finally:
+                self._pw.stop()
