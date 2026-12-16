@@ -8,7 +8,7 @@ from gigflow import formanswers as fa
 from gigflow import formboard, intake
 
 UUID = "11111111-2222-3333-4444-555555555555"
-COMPANY_URL = "https://www.example-co.com/careers/job/android-developer_8222704003"
+COMPANY_URL = "https://www.example-co.com/careers/job/android-developer_5550001234"
 
 
 def target(text, url=COMPANY_URL, how="x"):
@@ -38,9 +38,9 @@ def test_greenhouse_job_id_alone_goes_onto_the_company_link():
 
 
 def test_greenhouse_job_id_of_the_structured_data():
-    page = '<script type="application/ld+json">{"identifier":{"@type":"PropertyValue","name":"Example Co","value":"8222704003"}}</script>'
+    page = '<script type="application/ld+json">{"identifier":{"@type":"PropertyValue","name":"Example Co","value":"5550001234"}}</script>'
     t = target(page)
-    assert t.url == COMPANY_URL + "?gh_jid=8222704003" and "guessed" in t.how
+    assert t.url == COMPANY_URL + "?gh_jid=5550001234" and "guessed" in t.how
 
 
 def test_ashby_from_a_link_and_from_a_job_id():
@@ -69,9 +69,9 @@ def test_links_that_name_the_board_are_left_to_the_tool(tmp_path):
 def test_saved_page_is_read_before_any_fetch(tmp_path):
     (tmp_path / "archive").mkdir()
     (tmp_path / "archive" / "post-page-1.html").write_text(
-        '{"identifier":{"name":"Example Co","value":"8222704003"}}', encoding="utf-8")
+        '{"identifier":{"name":"Example Co","value":"5550001234"}}', encoding="utf-8")
     t = formboard.resolve(tmp_path, COMPANY_URL, fetch=lambda u: pytest.fail("fetched"))
-    assert t.url.endswith("gh_jid=8222704003") and t.how.startswith("saved page")
+    assert t.url.endswith("gh_jid=5550001234") and t.how.startswith("saved page")
 
 
 def test_redirect_to_a_board_link(tmp_path):
@@ -125,7 +125,7 @@ def test_the_form_step_uses_the_lookup_by_default(tmp_path, monkeypatch):
     """run_answers without a test runner goes through board_runner, with the saved page of the job folder."""
     (tmp_path / "archive").mkdir()
     (tmp_path / "archive" / "post-page-1.html").write_text(
-        '"identifier":{"name":"Example Co","value":"8222704003"}', encoding="utf-8")
+        '"identifier":{"name":"Example Co","value":"5550001234"}', encoding="utf-8")
     seen = []
 
     def fake_run(cmd, **kw):
@@ -136,4 +136,4 @@ def test_the_form_step_uses_the_lookup_by_default(tmp_path, monkeypatch):
     (tmp_path / "tools" / "show-form.ps1").write_text("# tool", encoding="utf-8")
     monkeypatch.setattr(fa.subprocess, "run", fake_run)
     assert fa.board_runner(tmp_path)(tmp_path, COMPANY_URL, "") == (0, "form")
-    assert seen[0][-2:] == ["-Url", COMPANY_URL + "?gh_jid=8222704003"]
+    assert seen[0][-2:] == ["-Url", COMPANY_URL + "?gh_jid=5550001234"]
