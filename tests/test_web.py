@@ -595,10 +595,20 @@ def test_the_real_package_shows_and_approves(real_world):
     assert "Example Co" in html and "Mobile Engineer" in html and 'name="change"' in html
     assert client.post(f"/job/{w.app_id}/approve", data={"action": "all"}).status_code == 303
     assert ("build-application.ps1", ["-Id", w.app_id]) in w.ps.calls
-    assert "Approved. The final PDF is built." in client.get(f"/job/{w.app_id}").text
-    assert sql_stage(w) == "pdf approved"
+    html = client.get(f"/job/{w.app_id}").text
+    assert "Approved. The final PDF is built." in html
+    # The PDF is approved only after he has seen the final page on the card (bug of 2026-12-15).
+    assert sql_stage(w) == "pdf sent"
     assert (w.folder / "answers.txt").is_file()
+    (w.folder / "page-0115-1005.png").write_bytes(b"png")
+    html = client.get(f"/job/{w.app_id}").text
+    assert "Check the final page" in html and f'action="/job/{w.app_id}/pdf-ok"' in html
+    assert client.post(f"/job/{w.app_id}/pdf-ok").status_code == 303
+    assert sql_stage(w) == "pdf approved"
+    assert "PDF approved." in client.get(f"/job/{w.app_id}").text
     assert "pdf approved" in client.get("/").text
+    assert client.post(f"/job/{w.app_id}/pdf-ok").status_code == 303  # twice: refused with a message
+    assert "Not approved" in client.get(f"/job/{w.app_id}").text
 
 
 def sql_stage(w):

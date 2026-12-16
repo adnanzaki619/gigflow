@@ -246,11 +246,31 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
                     flash(app_id, "error", "The final PDF is NOT READY, so nothing was approved. The resume text is "
                           "back as before.", [*getattr(b, "problems", []), getattr(b, "explanation", "")])
                 else:
-                    flash(app_id, "ok", "Approved. The final PDF is built.", [
+                    flash(app_id, "ok", "Approved. The final PDF is built. Check the page below, then approve the PDF.", [
                         f"Changes applied: {', '.join(map(str, result.approved)) or 'none'}; "
                         f"skipped: {', '.join(map(str, result.skipped)) or 'none'}.",
                         f"{b.pages}; {b.free_pt} pt free; {b.checks_pass} checks pass, {b.checks_fail} fail.",
                         *result.messages])
+                return redirect(app_id)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    @app.post("/job/{app_id}/pdf-ok")
+    def pdf_ok(app_id: str):
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                try:
+                    notes = review.run_pdf_ok(conn, dash.root, app_id, jobs_dir=dash.jobs_dir)
+                except (review.ReviewError, FitError) as e:
+                    flash(app_id, "error", f"Not approved: {e}")
+                    return redirect(app_id)
+                flash(app_id, "ok", "PDF approved. The form can be filled next.", notes)
                 return redirect(app_id)
             finally:
                 conn.close()

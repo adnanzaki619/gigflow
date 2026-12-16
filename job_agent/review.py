@@ -7,7 +7,7 @@ The real `resume.md` is not touched. If the build is NOT READY the package says 
 reason of the tool and the change that adds lines; nothing is cut automatically.
 
 `approve` applies only the approved changes to the real `resume.md`, builds it for real, moves the
-stage to `pdf approved` and writes the final answers (`answers.json`, and `answers.txt` in the record
+stage to `pdf sent` and writes the final answers (`answers.json`, and `answers.txt` in the record
 format of the kit workflow). No browser, no form input, no submit.
 """
 
@@ -32,7 +32,8 @@ from .resumeedit import EditError, apply_changes
 from .tracker import HEADER
 
 REVIEW_STAGE = "proposal sent"  # Review 1 has no stage of its own: this is the closest one (kit workflow step 3)
-APPROVED_STAGE = "pdf approved"
+BUILT_STAGE = "pdf sent"  # after `approve`: the final page is built, he has not looked at it yet
+APPROVED_STAGE = "pdf approved"  # only after he looked at the final page on the card (`run_pdf_ok`)
 PREVIEW = "preview"
 FILE_ANSWER = "(file) the resume PDF"
 
@@ -325,13 +326,17 @@ def run_prepare(
     row0 = conn.execute("SELECT stage FROM applications WHERE id = ?", (app_id,)).fetchone()
     fit_open = (row0["stage"] if row0 else "") in ("", "intake")
     ran_fit = False
-    if fit_open or (redo and all(s in fit.OPEN_STAGES for s in stages)):
-        result = fit.run_fit(conn, root, app_id, brain, jobs_dir=jobs, now=now, retriever=retriever)
+    if fit_open or redo:  # the stages after Review 1 were refused above
+        result = fit.run_fit(conn, root, app_id, brain, jobs_dir=jobs, now=now, retriever=retriever, redo=redo)
         messages += result.messages
         steps.append("fit: ran")
         ran_fit = True
     else:
         steps.append("fit: kept")
+        marker = folder / "variant.txt"
+        kept = _read(marker).strip() if marker.is_file() else ""
+        if kept in ("android", "software", "ai"):
+            messages += fit.refresh_resume(root, folder, kept, now)  # a kept folder must not keep a stale resume.md
     analysis = parse_analysis_text(_read(notes))
 
     proposal = answers = build = None
@@ -478,6 +483,9 @@ def run_approve(
     resume = folder / "resume.md"
     if not resume.is_file():
         raise ReviewError(f"Not found: {resume}")
+    messages: list[str] = []
+    if proposal.get("variant") in ("android", "software", "ai"):
+        messages += fit.refresh_resume(root, folder, proposal["variant"], now)  # never approve onto a stale copy
     original = resume.read_bytes()
     text = original.decode("utf-8-sig", errors="replace")
     if re.search(r"(?m)^\s*<!--\s*APP:", text):
@@ -492,7 +500,6 @@ def run_approve(
     except EditError as e:
         raise ReviewError(str(e)) from None
 
-    messages: list[str] = []
     resume.write_bytes(applied.text.encode("utf-8"))
     prefix = f"applications\\jobs\\{app_id}"
     try:
@@ -512,15 +519,16 @@ def run_approve(
         return ApproveResult(app_id, chosen, skipped, build, resume, messages=messages)
 
     today = f"{now:%Y-%m-%d}"
+    # 'pdf approved' waits until he has seen the final page on the card (run_pdf_ok): the build only sends it.
     messages += _update_tracker(folder.parent.parent / "tracker.csv", app_id,
-                                {"Stage": APPROVED_STAGE, "Proposal approved on": today, "PDF approved on": today})
+                                {"Stage": BUILT_STAGE, "Proposal approved on": today})
     posting = _read(folder / "posting.md")
     with conn:
         ensure_application(conn, app_id, posting)
         conn.execute(
-            "UPDATE applications SET stage = ?, proposal_approved_on = ?, pdf_approved_on = ?, "
+            "UPDATE applications SET stage = ?, proposal_approved_on = ?, "
             "updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now') WHERE id = ?",
-            (APPROVED_STAGE, today, today, app_id),
+            (BUILT_STAGE, today, app_id),
         )
         add_event(conn, app_id, "approved", f"changes {chosen or 'none'}, skipped {skipped or 'none'}")
 
@@ -566,3 +574,26 @@ def run_approve(
         f"Picture: {build.picture}", "",
     ]))
     return ApproveResult(app_id, chosen, skipped, build, resume, answers_txt, attach, messages)
+
+
+def run_pdf_ok(conn: sqlite3.Connection, root: Path, app_id: str, *, jobs_dir: Path | None = None,
+               now: datetime | None = None) -> list[str]:
+    """He looked at the final page on the Review card and accepts it: stage `pdf approved`. Returns notes.
+
+    Called only from the card, where the button sits under the picture of the final page."""
+    now = now or datetime.now()
+    folder = _folder(root, app_id, jobs_dir)
+    stages = _stages(conn, folder, app_id)
+    if not stages or stages[0] != BUILT_STAGE:
+        raise ReviewError(f"{app_id} is at stage {stages[0] if stages else 'none'}: only '{BUILT_STAGE}' "
+                          "(a built final page) can be approved here.")
+    if not any(folder.glob("page-*.png")) or not any(folder.glob("*.pdf")):
+        raise ReviewError("The final page picture or PDF is missing: build it again with approve.")
+    today = f"{now:%Y-%m-%d}"
+    notes = _update_tracker(folder.parent.parent / "tracker.csv", app_id,
+                            {"Stage": APPROVED_STAGE, "PDF approved on": today})
+    with conn:
+        conn.execute("UPDATE applications SET stage = ?, pdf_approved_on = ?, "
+                     "updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now') WHERE id = ?", (APPROVED_STAGE, today, app_id))
+        add_event(conn, app_id, "pdf approved", "he looked at the final page on the card")
+    return notes

@@ -25,6 +25,7 @@ from .tracker import HEADER
 FITS = ("high", "medium", "low")
 CLASSES = ("A", "B", "C", "D")
 OPEN_STAGES = ("", "intake", "analysis")  # later stages have approved texts: leave them alone
+REDO_STAGE = "proposal sent"  # Review 1 waits, nothing is approved yet: `prepare --redo` may run the fit again
 MODEL = "sonnet"
 FIT_K = 40  # entries of the kit that the retrieval hands to the fit check
 JOB_ID = re.compile(r"[a-z0-9][a-z0-9-]{4,80}")
@@ -269,26 +270,44 @@ def _write_notes(notes: Path, app_id: str, report: Report, when: datetime) -> No
 
 
 def _switch_resume(root: Path, folder: Path, variant: str, when: datetime) -> list[str]:
-    """Put the base of the chosen variant into the job folder, unless the copy was edited."""
+    """Put the base of the chosen variant into the job folder, unless the copy was edited for this job.
+
+    A copy without job changes (no "APP:" comment) is also refreshed when its base in resumes\\src changed since it
+    was copied: a kept job folder must not keep a stale resume.md."""
     marker = folder / "variant.txt"
     current = _read(marker).strip() if marker.is_file() else ""
     resume = folder / "resume.md"
     messages = []
-    if resume.is_file() and current != variant:
-        if re.search(r"(?m)^\s*<!--\s*APP:", _read(resume)):
-            return [f"resume.md has changes for this job: not replaced (it stays on '{current}')."]
+    if resume.is_file():
+        text = _read(resume)
         source = root / "resumes" / "src" / f"{variant}.md"
-        header = (
-            f"<!-- Application copy for {folder.name}. Base: resumes\\src\\{variant}.md, "
-            f"copied on {when:%Y-%m-%d %H:%M}. Change only this copy for this job post. "
-            'Put a comment that starts with "APP:" above each line that you change. -->'
-        )
-        lines = [header, *_read(source).splitlines()]
-        resume.write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
-        messages.append(f"resume.md replaced with the '{variant}' base.")
+        if re.search(r"(?m)^\s*<!--\s*APP:", text):
+            if current != variant:
+                return [f"resume.md has changes for this job: not replaced (it stays on '{current}')."]
+        elif source.is_file() and (current != variant or _body(text) != _body(_read(source))):
+            header = (
+                f"<!-- Application copy for {folder.name}. Base: resumes\\src\\{variant}.md, "
+                f"copied on {when:%Y-%m-%d %H:%M}. Change only this copy for this job post. "
+                'Put a comment that starts with "APP:" above each line that you change. -->'
+            )
+            lines = [header, *_read(source).splitlines()]
+            resume.write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
+            messages.append(f"resume.md replaced with the '{variant}' base." if current != variant
+                            else f"resume.md refreshed: its '{variant}' base in resumes\\src changed since it was copied.")
     if marker.is_file() or resume.is_file():
         marker.write_bytes(variant.encode("utf-8"))
     return messages
+
+
+refresh_resume = _switch_resume  # the name for a call that keeps the variant
+
+
+def _body(text: str) -> str:
+    """The text of a resume without the header comment of an application copy, for a comparison."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines and lines[0].startswith("<!-- Application copy"):
+        lines = lines[1:]
+    return "\n".join(line.rstrip() for line in lines).strip()
 
 
 def _tracker_rows(path: Path) -> list[list[str]]:
@@ -308,7 +327,7 @@ def _update_tracker(path: Path, app_id: str, report: Report) -> list[str]:
     for row in found:
         row[HEADER.index("Variant")] = report.variant
         row[HEADER.index("Fit")] = report.fit
-        if row[HEADER.index("Stage")] in ("", "intake"):
+        if row[HEADER.index("Stage")] in ("", "intake", REDO_STAGE):
             row[HEADER.index("Stage")] = "analysis"
         if row[HEADER.index("Next action")] == NEXT_TEXT:
             row[HEADER.index("Next action")] = NEXT_PROPOSAL
@@ -360,8 +379,12 @@ def run_fit(
     jobs_dir: Path | None = None,
     now: datetime | None = None,
     retriever: rag.Retriever | None = None,
+    redo: bool = False,
 ) -> FitResult:
-    """Analyse one job folder. The tracker is the tracker.csv next to the folder of the jobs."""
+    """Analyse one job folder. The tracker is the tracker.csv next to the folder of the jobs.
+
+    `redo`: a job whose Review 1 package waits (stage 'proposal sent', nothing approved) is analysed again and goes
+    back to 'analysis'."""
     now = now or datetime.now()
     if not JOB_ID.fullmatch(app_id):
         raise FitError(f"Not a job id: {app_id}")
@@ -379,7 +402,8 @@ def run_fit(
     row = conn.execute("SELECT stage FROM applications WHERE id = ?", (app_id,)).fetchone()
     stages = [row["stage"]] if row else []
     stages += [r[HEADER.index("Stage")] for r in _tracker_rows(tracker_csv)[1:] if r and r[0] == app_id]
-    later = [s for s in stages if s not in OPEN_STAGES]
+    allowed = OPEN_STAGES + ((REDO_STAGE,) if redo else ())
+    later = [s for s in stages if s not in allowed]
     if later:
         raise FitError(f"{app_id} is at stage '{later[0]}': the analysis is not changed.")
 

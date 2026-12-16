@@ -32,6 +32,18 @@
 <div class="flash error"><strong>Not eligible.</strong> {{ c.eligibility_reason }}</div>
 {% endif %}
 
+{% if c.live_stage == 'pdf sent' and c.files.final_page %}
+<section class="panel need" id="final-page">
+  <h2>Check the final page</h2>
+  <p>The final PDF is built from the changes you approved. Look at the page; the PDF counts as approved only after you press the button.</p>
+  <a href="/job/{{ app_id }}/f/final-page"><img class="page" src="/job/{{ app_id }}/f/final-page" alt="Picture of the final resume page" width="850"></a>
+  {% if c.files.final_pdf %}<a class="btn" href="/job/{{ app_id }}/f/final-pdf">Open the final PDF</a>{% endif %}
+  <form method="post" action="/job/{{ app_id }}/pdf-ok" class="stack">
+    <button class="btn primary" type="submit">The page is right: approve the PDF</button>
+  </form>
+</section>
+{% endif %}
+
 {% if c.live_stage != 'proposal sent' %}
 <div class="flash {{ 'ok' if c.live_stage == 'pdf approved' else 'info' }}">
   <strong>{{ 'Skipped by you.' if c.skipped else 'This job is at stage ' ~ c.live_stage ~ '.' }}</strong>
@@ -142,7 +154,7 @@
     <div class="q">{{ a.n }}. {{ a.field }}
       <span class="muted">{{ a.kind }}{{ ', required' if a.required }}</span></div>
     {% if a.kind == 'file' %}
-      <div class="text file">The resume PDF of this application{{ ' (final)' if c.live_stage == 'pdf approved' else ' (preview, see above)' }}.</div>
+      <div class="text file">The resume PDF of this application{{ ' (final)' if c.live_stage in ('pdf sent', 'pdf approved') else ' (preview, see above)' }}.</div>
     {% else %}
       <div class="text {{ 'empty' if not a.answer }}">{{ a.answer or '(no answer)' }}</div>
     {% endif %}

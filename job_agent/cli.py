@@ -347,8 +347,10 @@ def cmd_approve(a: argparse.Namespace) -> int:
         if b.explanation:
             print(b.explanation)
     else:
-        print(f"{a.job_id}: stage {review.APPROVED_STAGE}; changes applied {result.approved or 'none'}, "
+        print(f"{a.job_id}: stage {review.BUILT_STAGE}; changes applied {result.approved or 'none'}, "
               f"skipped {result.skipped or 'none'}")
+        print("next: look at the final page on the Review card of the dashboard and press 'The page is right' "
+              f"(stage {review.APPROVED_STAGE})")
         print(f"build READY: {b.pages}; {b.free_pt} pt free; {b.checks_pass} checks pass, {b.checks_fail} fail")
         print(f"picture: {b.picture}")
         if result.answers_txt:

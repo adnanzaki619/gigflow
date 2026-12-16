@@ -386,8 +386,37 @@ def test_second_prepare_reuses_the_files_and_redo_runs_again(conn, root, ps):
     prepare(conn, root, ps)
     result, brain = prepare(conn, root, ps)
     assert brain.prompts == [] and result.steps[:3] == ["fit: kept", "propose: kept", "answers: kept"]
-    result, brain = prepare(conn, root, ps, propose_reply(change()), draft_reply(), redo=True)
-    assert len(brain.prompts) == 2 and result.steps[0] == "fit: kept" and len(result.data["changes"]) == 1
+    # --redo at 'proposal sent' (nothing approved yet) runs the fit again too (bug of 2026-12-15).
+    result, brain = prepare(conn, root, ps, FIT_REPLY, propose_reply(change()), draft_reply(), redo=True)
+    assert len(brain.prompts) == 3 and result.steps[0] == "fit: ran" and len(result.data["changes"]) == 1
+    assert conn.execute("SELECT stage FROM applications").fetchone()[0] == "proposal sent"
+
+
+def test_redo_after_approval_is_refused(conn, root, ps):
+    prepare(conn, root, ps)
+    review.run_approve(conn, root, APP_ID, now=NOW, runner=ps)
+    with pytest.raises(review.ReviewError, match="stage"):
+        prepare(conn, root, ps, redo=True)
+
+
+def test_a_kept_folder_gets_the_new_base_resume_before_prepare(conn, root, ps):
+    prepare(conn, root, ps)
+    base = root / "resumes" / "src" / "android.md"
+    base.write_text(RESUME.replace("Wrote Python tools.", "Wrote Python tools and tests."), encoding="utf-8")
+    result, _ = prepare(conn, root, ps)
+    assert result.steps[0] == "fit: kept"
+    assert "Wrote Python tools and tests." in jobfile(root, "resume.md").read_text(encoding="utf-8")
+    assert any("refreshed" in m for m in result.messages)
+
+
+def test_a_resume_with_job_changes_is_not_refreshed(conn, root, ps):
+    prepare(conn, root, ps)
+    path = jobfile(root, "resume.md")
+    path.write_text(path.read_text(encoding="utf-8").replace("# Jane Doe", "<!-- APP: kept -->\n# Jane Doe"),
+                    encoding="utf-8")
+    (root / "resumes" / "src" / "android.md").write_text(RESUME + "\nextra\n", encoding="utf-8")
+    prepare(conn, root, ps)
+    assert "extra" not in path.read_text(encoding="utf-8")
 
 
 def test_later_stage_is_refused(conn, root, ps):
@@ -415,8 +444,9 @@ def test_approve_all_applies_builds_and_writes_the_final_answers(conn, root, ps)
     assert ("build-application.ps1", ["-Id", APP_ID]) in ps.calls
     assert ("open-application.ps1", ["-Id", APP_ID, "-NoOpen"]) in ps.calls
     row = tracker.read_rows(root / "applications" / "tracker.csv")[0]
-    assert (row["Stage"], row["Proposal approved on"], row["PDF approved on"]) == ("pdf approved", "2026-01-15", "2026-01-15")
-    assert conn.execute("SELECT stage, pdf_approved_on FROM applications").fetchone()[:] == ("pdf approved", "2026-01-15")
+    # The build only sends the page: 'pdf approved' waits until he has looked at it on the card (bug of 2026-12-15).
+    assert (row["Stage"], row["Proposal approved on"], row["PDF approved on"]) == ("pdf sent", "2026-01-15", "")
+    assert conn.execute("SELECT stage, pdf_approved_on FROM applications").fetchone()[:] == ("pdf sent", "")
     proposal = json.loads(jobfile(root, "proposal.json").read_text(encoding="utf-8"))
     assert proposal["approved"] is True and proposal["approved_changes"] == [1, 2]
     answers = json.loads(jobfile(root, "answers.json").read_text(encoding="utf-8"))
@@ -429,6 +459,18 @@ def test_approve_all_applies_builds_and_writes_the_final_answers(conn, root, ps)
     notes = jobfile(root, "notes.md").read_text(encoding="utf-8")
     assert "Approved changes: 1, 2" in notes and "(result of the build)" not in notes and "page-0115-1005.png" in notes
     assert result.attach.endswith(APP_ID)
+
+
+def test_pdf_ok_after_he_saw_the_page(conn, root, ps):
+    prepare(conn, root, ps)
+    with pytest.raises(review.ReviewError, match="only 'pdf sent'"):
+        review.run_pdf_ok(conn, root, APP_ID, now=NOW)
+    review.run_approve(conn, root, APP_ID, now=NOW, runner=ps)
+    write(jobfile(root, "page-0115-1005.png"), "png")
+    assert review.run_pdf_ok(conn, root, APP_ID, now=NOW) == []
+    row = tracker.read_rows(root / "applications" / "tracker.csv")[0]
+    assert (row["Stage"], row["PDF approved on"]) == ("pdf approved", "2026-01-15")
+    assert conn.execute("SELECT stage, pdf_approved_on FROM applications").fetchone()[:] == ("pdf approved", "2026-01-15")
 
 
 def test_approve_only_the_chosen_changes(conn, root, ps):
@@ -523,7 +565,7 @@ def test_cli_prepare_and_approve(root, ps, monkeypatch, capsys, tmp_path):
     approve = type("A", (), {"job_id": APP_ID, "changes": "1", "skip": None, "jobs_dir": None})()
     assert cli.cmd_approve(approve) == 0
     out = capsys.readouterr().out
-    assert "stage pdf approved; changes applied [1], skipped [2]" in out and "answers:" in out
+    assert "stage pdf sent; changes applied [1], skipped [2]" in out and "answers:" in out
     assert cli.cmd_approve(approve) == 1 and "approve: ERROR" in capsys.readouterr().out
 
 
