@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -57,6 +57,7 @@ class Posting:
     location: str = ""
     text: str = ""  # empty when the site has no public API; then the saved page is read
     refused: str = ""  # why the page could not be fetched, if the site refused it
+    page: str = ""  # the raw page that the text came from, saved into archive\ when the archive tool saved none
 
 
 @dataclass
@@ -202,6 +203,19 @@ def read_posting(url: str, board: str = "") -> tuple[Posting, list[str]]:
     if parts.scheme not in ("http", "https") or not host:
         raise IntakeError(f"Not a web link: {url}")
     notes: list[str] = []
+    from . import formsites  # it imports this module
+
+    site = formsites.board_of(url)
+    if site:
+        try:
+            found = formsites.read_icims(url) if site == "icims" else formsites.read_bamboohr(url)
+            if found.text:
+                return found, notes
+        except PageRefused as e:
+            notes.append(str(e))
+            return Posting(url, refused=str(e)), notes  # a refusal is respected: nothing else is tried
+        except IntakeError as e:
+            notes.append(f"{'iCIMS' if site == 'icims' else 'BambooHR'}: {e}")
     try:
         if host == "jobs.ashbyhq.com":
             m = re.match(r"/([^/]+)/([0-9a-fA-F-]{36})", parts.path)
@@ -366,6 +380,11 @@ def intake(
             messages += [line for line in output.splitlines() if line.startswith("NOT SAVED")]
         except IntakeError as e:
             messages.append(str(e))
+        if not any((folder / "archive").glob("post-page-*.html")) and found.page:
+            stamp = datetime.now().strftime("%Y%m%d-%H%M")
+            (folder / "archive").mkdir(exist_ok=True)
+            (folder / "archive" / f"post-page-{stamp}.html").write_bytes(found.page.encode("utf-8"))
+            messages.append("The page of the post was saved into archive\\ by intake (the archive tool saved none).")
         if not any((folder / "archive").glob("post-page-*.html")):
             messages.append("The raw page is not in archive\\: save it by hand.")
         if not text:

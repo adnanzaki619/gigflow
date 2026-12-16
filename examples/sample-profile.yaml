@@ -18,6 +18,9 @@ location:
   city: Springfield
   region: Ontario
   country: Canada
+  street_address: 1 Example Street   # for forms that ask for the full address
+  address_city: Springfield
+  postal_code: A1A 1A1
   willing_to_relocate_in_country: true
   willing_to_relocate_abroad: "yes, if the employer sponsors the visa"
 

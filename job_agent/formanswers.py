@@ -24,7 +24,7 @@ from typing import Any, Callable
 
 from . import answers as bank
 from . import rag
-from . import formboard
+from . import formboard, formsites
 from . import profile as prof
 from .brain import Brain
 from .db import add_event
@@ -313,6 +313,9 @@ def board_runner(folder: Path, find: Callable[..., Any] | None = None) -> Callab
     find = find or formboard.resolve
 
     def run(root: Path, url: str, board: str) -> tuple[int, str]:
+        site = formsites.read_form(url)  # iCIMS and BambooHR: read here, the tool does not know them
+        if site is not None:
+            return site
         target = find(folder, url)
         if target is not None and target.url != url:
             code, text = fetch_form(root, target.url, board or target.board)
@@ -347,8 +350,9 @@ def load_form(
         messages.append(f"The form was not fetched (exit {code}); the saved form.json is used.")
         return with_limits(saved), messages
     if code == 2:
-        reason = " ".join(text.split())[:300] or "this board cannot be read by the tool"
-        form = Form("unknown", "", url, (), todo=reason)
+        reason = " ".join(text.split())[:400] or "this board cannot be read by the tool"
+        named = re.match(r"Board: ([A-Za-z]+)\.", text.strip())
+        form = Form(named.group(1) if named else "unknown", "", url, (), todo=reason)
         path.write_bytes((json.dumps(form_to_dict(form, f"{now:%Y-%m-%d %H:%M}", "tools/show-form.ps1"),
                                      indent=2, ensure_ascii=True) + "\n").encode("utf-8"))
         return form, [f"TODO: the form of this board cannot be read: {reason}"]
@@ -371,13 +375,20 @@ def _is_yes_no(f: Field) -> bool:
     return f.kind == "select" and bool(f.options) and {o.lower() for o in f.options} <= {"yes", "no"}
 
 
+PROVINCE_CODES = {
+    "alberta": "AB", "british columbia": "BC", "manitoba": "MB", "new brunswick": "NB", "newfoundland and labrador": "NL",
+    "nova scotia": "NS", "northwest territories": "NT", "nunavut": "NU", "ontario": "ON", "prince edward island": "PE",
+    "quebec": "QC", "saskatchewan": "SK", "yukon": "YT",
+}
+
+
 def pick_option(f: Field, wanted: str, *, decline: bool = False) -> tuple[str, str]:
     """The option of a select field that says `wanted`: (text to enter, flag or empty)."""
     if f.kind not in ("select", "multiselect") or not f.options:
         return wanted, ""
     low = wanted.lower()
     for o in f.options:
-        if o.lower() == low:
+        if o.lower() in (low, PROVINCE_CODES.get(low, "").lower()):
             return o, ""
     declining = re.compile(r"(?i)do(?: not|n't) wish|decline|prefer not|not to (?:say|answer|disclose)")
     if decline:
@@ -538,13 +549,25 @@ def standing_answer(f: Field, profile: dict[str, Any], now: datetime) -> Standin
             return Standing("Yes", sid("location"))
         return Standing(pick_option(f, "No")[0], sid("location"),
                         flags=("the answer 'No' can reduce his chance: the post may prefer people in this area",))
+    street, postal = str(loc.get("street_address", "") or ""), str(loc.get("postal_code", "") or "")
+    if street and re.fullmatch(r"(?:street |home |mailing |current )?address(?: line 1)?|street(?: address)?", label):
+        return Standing(street, sid("location.street_address"))
+    if re.fullmatch(r"(?:address |home )?city|city town", label) and (loc.get("address_city") or city):
+        key = "address_city" if loc.get("address_city") else "city"
+        return Standing(str(loc[key]), sid(f"location.{key}"))
+    if postal and re.fullmatch(r"(?:zip|postal)(?: code)?|zip postal(?: code)?|postal zip(?: code)?|postcode", label):
+        return Standing(postal, sid("location.postal_code"))
+    if re.search(r"\b(website|portfolio|blog)\b", label) and not yn and f.kind != "long" and contact.get("github"):
+        return Standing(str(contact["github"]), sid("contact.github"), note="his GitHub is the website he gives")
     if re.fullmatch(r"(?:current |your )?(?:location|city|city of residence|where are you (?:currently )?(?:based|located)|"
                     r"current city|location city)(?: and country)?", label) or f.kind == "location":
         return Standing(where_text, sid("location"))
     if re.fullmatch(r"country(?: of residence)?", label):
-        return Standing(str(country), sid("location.country"))
+        text, flag = pick_option(f, str(country))
+        return Standing(text, sid("location.country"), flags=(flag,) if flag else ())
     if re.fullmatch(r"(?:province|state|province state|state province|region)", label):
-        return Standing(str(region), sid("location.region"))
+        text, flag = pick_option(f, str(region))
+        return Standing(text, sid("location.region"), flags=(flag,) if flag else ())
     if re.search(r"\bsponsor", label):
         in_ca = bool(re.search(r"\bcanada\b|\bcanadian\b", raw))
         in_us = bool(re.search(r"united states|\busa\b|u\.s\.?(?!\w)|\bamerica", raw))
