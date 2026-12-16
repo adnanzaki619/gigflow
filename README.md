@@ -22,6 +22,7 @@ an answer must trace back to that kit.
 | Answers | `job-agent answers <job>` | Fills form fields from standing answers, then from the answer bank, then drafts the rest. Every draft cites sources; salary, references and consent boxes go to a "needs your answer" list. |
 | Review | `job-agent prepare <job>` | Fit, proposals and answers, plus a preview build of the resume, in one Review 1 package. |
 | Approve | `job-agent approve <job>` | Applies only the changes you approved and builds the final PDF. Still no browser and no submit. |
+| Fill | `job-agent fill <job>` | After you approve the final page on the card: fills the Greenhouse or Ashby form in your Chrome and stops at the file picker, consent boxes, CAPTCHA, sign-in and Submit. You check the Review 2 card and click Submit yourself. `--dry-run` fills only standing answers, for a test. |
 
 Around the pipeline:
 
@@ -35,7 +36,8 @@ Around the pipeline:
   job list, job, review package) on stdio. The database is opened read-only and contact data
   is redacted by default.
 - **Dashboard.** `job-agent serve` is a small phone-friendly web app: the queue, the Review 1
-  card of each job, and approve / edit / skip. It never fills or submits a form.
+  card of each job, and approve / edit / skip; the Review 2 card shows the filled form. It never submits a form:
+  "I submitted it" only records what you did.
 - **Privacy guard.** Git hooks refuse a commit whose files or message contain the owner's
   contact data or a term from a private blocklist, so the repository can stay public.
 
@@ -111,6 +113,8 @@ has 44 entries):
 - **Embeddings gave no gain.** An optional local embedding ranker (`bge-small-en-v1.5` through
   `fastembed`, ONNX, no torch) is built in but off by default, because on my labelled jobs it
   did not beat BM25 + 3-gram. With a kit this small, lexical retrieval is enough.
+- **The form filler knows two boards.** Greenhouse and Ashby public forms. iCIMS (sign-in) and Workday are not
+  filled; a widget it does not know is left to you and listed on the Review 2 card.
 - **Single user, single machine.** Windows and PowerShell are assumed by the build step; the
   dashboard is for a home network, not the internet.
 - **Python checks catch unsupported claims, not every bad one.** A change with real source ids
@@ -122,7 +126,7 @@ has 44 entries):
 job_agent/        the package (cli, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
 examples/         sample profile and the made-up eval set
 hooks/            git hooks of the privacy guard
-tests/            405 tests; the model is always stubbed
+tests/            450 tests; the model is always stubbed (one browser test runs where Chrome and Playwright are)
 .github/          CI: tests on Python 3.12 and 3.13, then the public eval suites
 ```
 

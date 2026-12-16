@@ -124,7 +124,7 @@ def test_prepare_plan_needs_the_approved_pdf_unless_dry_run(tmp_path):
 
 @pytest.fixture(scope="module")
 def chrome_page():
-    sync_api = pytest.importorskip("playwright.sync_api")
+    sync_api = pytest.importorskip("playwright.sync_api", exc_type=ImportError)
     try:
         pw = sync_api.sync_playwright().start()
         browser = pw.chromium.launch(channel="chrome", headless=True)
