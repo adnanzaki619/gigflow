@@ -495,7 +495,7 @@ def test_source_ids_are_checked():
 @pytest.mark.parametrize("raw,expected", [
     ("wr9:2026-01-02 09:00", "wr9:2026-01-02 09:00"), ("WR9: 2026-01-03", "wr9:2026-01-03"), ("wr8", "WR8"),
     ("Post", "POST"), ("bank 12", "BANK12"), ("PL R13", "R13"), ("C: Kotlin", "c:kotlin"),
-    ("WR9:2026-12-14 (Microsoft", "wr9:2026-12-14"), ("WR9:2026-12-14 (Microsoft Engineer II, jobs)", "wr9:2026-12-14"),
+    ("WR9:2026-12-14 (Example", "wr9:2026-12-14"), ("WR9:2026-12-14 (Example Co Engineer II, jobs)", "wr9:2026-12-14"),
     ("WR9:2026-12-06 02:27 (late)", "wr9:2026-12-06 02:27"),
 ])
 def test_norm_source(raw, expected):

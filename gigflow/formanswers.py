@@ -720,7 +720,7 @@ def writing_rule_sources(rules: str) -> dict[str, Source]:
         found["WR8"] = Source(m.group(0))
     log = re.search(r"(?ms)^## 9\..*\Z", text)
     body_text = log.group(0) if log else ""
-    # "- 2026-12-14." or "- 2026-12-14 02:27." or "- 2026-12-14 (Microsoft ..., `jobs\\...`)." or "- 2026-12-15 (late)."
+    # "- 2026-12-14." or "- 2026-12-14 02:27." or "- 2026-12-14 (Example Co ..., `jobs\\...`)." or "- 2026-12-15 (late)."
     entries = list(re.finditer(r"(?m)^- (\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?(?:\.| \()", body_text))
     for n, entry in enumerate(entries):
         end = entries[n + 1].start() if n + 1 < len(entries) else len(body_text)
@@ -738,7 +738,7 @@ def norm_source(raw: str) -> str:
     low = t.lower()
     if low in ("post", "proposal", "wr8", "base"):
         return "BASE" if low == "base" else low.upper()
-    # The label of a log entry may follow the date: "WR9:2026-12-14 (Microsoft ...)", also cut off ("(Microsoft").
+    # The label of a log entry may follow the date: "WR9:2026-12-14 (Example Co ...)", also cut off ("(Example").
     if m := re.fullmatch(r"(?i)wr ?9[: ]\s*(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d))?(?:\s*\(.*)?", t):
         return f"wr9:{m.group(1)}" + (f" {m.group(2)}" if m.group(2) else "")
     if m := re.fullmatch(r"(?i)(?:bank|answer)[ :#-]*(\d+)", t):
