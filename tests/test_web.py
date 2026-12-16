@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import re
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -584,7 +585,11 @@ def test_the_dashboard_module_has_no_browser_or_submit_code():
     source = "".join(p.read_text(encoding="utf-8") for p in Path(serve.__file__).parent.glob("*.py"))
     for word in ("playwright", "selenium", "subprocess", "webbrowser"):
         assert word not in source
-    assert "submit" not in "".join(p.read_text(encoding="utf-8") for p in (Path(serve.__file__).parent / "templates").glob("*.html")).replace('type="submit"', "")
+    templates = "".join(p.read_text(encoding="utf-8") for p in (Path(serve.__file__).parent / "templates").glob("*.html"))
+    # Every form posts to the dashboard itself; the word Submit appears only as his own click on the job site.
+    assert all(a.startswith(("/job/", "/login")) for a in re.findall(r'action="([^"]*)"', templates))
+    script = (Path(serve.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert ".submit(" not in script and "fetch(" not in script
 
 
 # --- with the real approve code ------------------------------------------------------------------------
@@ -651,3 +656,71 @@ def test_job_waiting_for_posting_text_shows_the_stage_and_the_retry_command(worl
     card = client.get(f"/job/{OTHER}").text
     assert "Posting text needed" in card and f"job-agent retry {OTHER}" in card
     assert f"job-agent retry {JOB}" not in client.get(f"/job/{JOB}").text
+
+
+# --- Review 2 and the records of a sent application (M4) ---------------------------------------------
+
+def review2_for(w, *, dry_run=False):
+    from job_agent import fill
+
+    folder = fill.review_dir(w.db_path.parent, w.app_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "page-1.png").write_bytes(b"\x89PNG fake")
+    pdf = next(w.folder.glob("*.pdf"))
+    review = fill.Review2(w.app_id, "2026-01-15 11:00", "greenhouse", "https://job-boards.greenhouse.io/embed/job_app?for=x&token=1",
+                          dry_run, str(pdf), submit="Submit application", screenshots=[str(folder / "page-1.png")],
+                          consent=["I agree to the privacy policy"])
+    review.fields = [fill.FieldResult("First Name", "text", True, "Jane", "Jane", "approved", "filled"),
+                     fill.FieldResult("Why us?", "long", True, "Because.", "Becau", "approved", "mismatch", "cut")]
+    review.stops = [{"kind": "file", "label": "Resume", "why": str(pdf)},
+                    {"kind": "consent", "label": "I agree to the privacy policy", "why": "his click"},
+                    {"kind": "captcha", "label": "reCAPTCHA", "why": "he solves it"}]
+    fill.save_review(w.db_path.parent, review)
+
+
+def approved_job(w):
+    dash = Dashboard(root=w.root, db_path=w.db_path, runner=w.ps)
+    client = TestClient(create_app(dash, allowed_hosts=["testserver"]), follow_redirects=False)
+    client.post(f"/job/{w.app_id}/approve", data={"action": "all"})
+    (w.folder / "page-0115-1005.png").write_bytes(b"png")
+    client.post(f"/job/{w.app_id}/pdf-ok")
+    return client
+
+
+def test_review2_card_and_the_submitted_step_write_the_records(real_world):
+    w = real_world
+    client = approved_job(w)
+    assert "job-agent fill " + w.app_id in client.get(f"/job/{w.app_id}").text
+    review2_for(w)
+    html = client.get(f"/job/{w.app_id}").text
+    assert "Review 2: the filled form" in html and "1 filled, 1 differ" in html and "I agree to the privacy policy" in html
+    assert "reCAPTCHA" in html and "Submit application" in html and f'src="/job/{w.app_id}/r2/1.png"' in html
+    assert client.get(f"/job/{w.app_id}/r2/1.png").status_code == 200
+    assert client.get(f"/job/{w.app_id}/r2/2.png").status_code == 404
+    assert f'action="/job/{w.app_id}/submitted"' in html
+    assert client.post(f"/job/{w.app_id}/submitted").status_code == 303
+    html = client.get(f"/job/{w.app_id}").text
+    assert "Recorded as sent." in html and sql_stage(w) == "applied"
+    conn = db.connect(w.db_path)
+    applied_on, next_action = conn.execute("SELECT applied_on, next_action FROM applications").fetchone()
+    conn.close()
+    from datetime import date, timedelta
+    assert applied_on == f"{date.today():%Y-%m-%d}" and next_action == f"follow up on {date.today() + timedelta(days=7):%Y-%m-%d}"
+    row = tracker.read_rows(w.root / "applications" / "tracker.csv")[0]
+    assert (row["Stage"], row["Applied on"], row["Next action"]) == ("applied", applied_on, next_action)
+    kept = {p.name for p in (w.folder / "submitted").iterdir()}
+    assert {"Jane-Doe-Resume.pdf", "answers.json", "answers.txt", "review2.json", "page-1.png"} <= kept
+    assert "## Stage 3: submitted" in (w.folder / "notes.md").read_text(encoding="utf-8")
+    assert client.post(f"/job/{w.app_id}/submitted").status_code == 303  # twice: refused
+    assert "Not recorded" in client.get(f"/job/{w.app_id}").text
+
+
+def test_a_dry_run_review2_cannot_be_recorded(real_world):
+    w = real_world
+    client = approved_job(w)
+    review2_for(w, dry_run=True)
+    html = client.get(f"/job/{w.app_id}").text
+    assert "dry run" in html and f'action="/job/{w.app_id}/submitted"' not in html
+    client.post(f"/job/{w.app_id}/submitted")
+    assert "Not recorded: This Review 2 is a dry run" in client.get(f"/job/{w.app_id}").text
+    assert sql_stage(w) == "pdf approved"

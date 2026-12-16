@@ -28,7 +28,7 @@ def run(a: argparse.Namespace) -> int:
         raise ServeError(str(e)) from None
     needs_token = a.require_token or not auth.is_loopback(host)
     token = auth.load_or_create_token(s.data_dir) if needs_token else None  # data_dir exists: db_path needs it
-    dash = Dashboard(root=s.job_search_root, db_path=s.db_path, token=token, jobs_dir=a.jobs_dir)
+    dash = Dashboard(root=s.job_search_root, db_path=s.db_path, token=token, jobs_dir=a.jobs_dir, data_dir=s.data_dir)
     app = create_app(dash, allowed_hosts=auth.allowed_hosts(host))
     base = f"http://{host}:{a.port}"
     print(f"Dashboard on {base}")

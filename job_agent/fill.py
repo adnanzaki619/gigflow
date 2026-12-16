@@ -420,7 +420,8 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
         if kind == "file":
             res.status, res.why = "stopped", "file picker: he attaches the file himself"
             res.expected = (p.value if p else "") or (review.pdf if re.search(r"(?i)resume|\bcv\b", label) else "")
-            review.stops.append({"kind": "file", "label": res.label, "why": f"attach: {res.expected or 'the file'}"})
+            review.stops.append({"kind": "file", "label": res.label,
+                                 "why": res.expected or "a file of your choice (none decided)"})
             continue
         if _CONSENT.search(label) and kind in ("boolean", "select", "multiselect"):
             res.status, res.why = "stopped", "consent: his Submit click accepts it; he ticks it himself"

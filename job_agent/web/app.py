@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .. import db, review
+from .. import db, fill, records, review
 from ..build import Runner
 from ..fit import FitError
 from . import auth, data, icons
@@ -49,12 +49,14 @@ class Dashboard:
     jobs_dir: Path | None = None
     approver: Approver = review.run_approve
     runner: Runner | None = None     # for the approve code: the PowerShell caller (tests give a fake)
+    data_dir: Path | None = None     # the private data folder (Review 2 files); default: the folder of the database
     flashes: dict[str, dict[str, Any]] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self) -> None:
         self.root = Path(self.root)
         self.jobs_dir = Path(self.jobs_dir) if self.jobs_dir else self.root / "applications" / "jobs"
+        self.data_dir = Path(self.data_dir) if self.data_dir else Path(self.db_path).parent
 
     def conn(self):
         return db.connect(self.db_path)
@@ -184,7 +186,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         conn = dash.conn()
         try:
             try:
-                card_data = data.load_card(conn, dash.jobs_dir, app_id)
+                card_data = data.load_card(conn, dash.jobs_dir, app_id, data_dir=dash.data_dir)
             except data.DataError as e:
                 raise HTTPException(404, str(e)) from None
         finally:
@@ -199,6 +201,14 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
             raise HTTPException(404, "No such file.")
         path, media = found
         return FileResponse(path, media_type=media, headers={"Cache-Control": "private, no-cache"})
+
+    @app.get("/job/{app_id}/r2/{n}.png")
+    def review2_shot(app_id: str, n: int):
+        need_job(app_id)
+        path = fill.review_dir(dash.data_dir, app_id) / f"page-{n}.png"
+        if n < 1 or not path.is_file():
+            raise HTTPException(404, "No such screenshot.")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-cache"})
 
     # --- actions -------------------------------------------------------------------------------------
 
@@ -271,6 +281,27 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
                     flash(app_id, "error", f"Not approved: {e}")
                     return redirect(app_id)
                 flash(app_id, "ok", "PDF approved. The form can be filled next.", notes)
+                return redirect(app_id)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    @app.post("/job/{app_id}/submitted")
+    def submitted(app_id: str):
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                try:
+                    rec = records.run_submitted(conn, dash.jobs_dir, dash.data_dir, app_id)
+                except records.RecordError as e:
+                    flash(app_id, "error", f"Not recorded: {e}")
+                    return redirect(app_id)
+                flash(app_id, "ok", f"Recorded as sent. Follow-up on {rec.follow_up}.",
+                      [f"Kept in {rec.folder.name}\\: {', '.join(rec.files) or 'nothing'}.", *rec.notes])
                 return redirect(app_id)
             finally:
                 conn.close()

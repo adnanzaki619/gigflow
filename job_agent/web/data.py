@@ -89,7 +89,25 @@ def safe_link(url: str) -> str:
     return url if re.match(r"(?i)https?://[^\s<>\"']+$", url or "") else ""
 
 
-def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str) -> dict[str, Any] | None:
+def load_review2(data_dir: Path | None, app_id: str) -> dict[str, Any] | None:
+    """The Review 2 package of the form filler, shaped for the card (counts, groups), or None."""
+    if data_dir is None:
+        return None
+    from .. import fill  # reads files only: the browser library is imported only when a browser opens
+
+    r = fill.load_review(data_dir, app_id)
+    if r is None:
+        return None
+    fields = [f for f in r.get("fields", []) if isinstance(f, dict)]
+    r["fields"] = fields
+    r["counts"] = {k: sum(1 for f in fields if f.get("status") == k) for k in ("filled", "mismatch", "stopped", "left")}
+    r["shots"] = [n for n in range(1, len(r.get("screenshots", [])) + 1)]
+    r["needs"] = [s for s in r.get("stops", []) if s.get("kind") not in ("consent", "file")]
+    r["files"] = [s for s in r.get("stops", []) if s.get("kind") == "file"]
+    return r
+
+
+def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: Path | None = None) -> dict[str, Any] | None:
     """The Review 1 package with the live stage of the job, or None when the job has no package yet."""
     folder = job_folder(jobs_dir, app_id)
     row = conn.execute(
@@ -121,6 +139,7 @@ def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str) -> dict[str
     for a in card.get("answers", []):
         a["editable"] = card["open"] and a.get("kind") != "file" and not str(a.get("answer", "")).startswith(
             review.FILE_ANSWER)
+    card["review2"] = load_review2(data_dir, app_id)
     card["files"] = {
         "preview_page": newest(folder / review.PREVIEW, "page-*.png") is not None,
         "preview_pdf": newest(folder / review.PREVIEW, "*.pdf") is not None,

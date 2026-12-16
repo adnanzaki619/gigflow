@@ -59,6 +59,32 @@
 </div>
 {% endif %}
 
+{% if c.live_stage == 'pdf approved' and not c.review2 %}
+<div class="flash info"><strong>Next: the form.</strong> The agent fills it in Chrome and stops before Submit: run <code>job-agent fill {{ app_id }}</code>. The Review 2 check appears here.</div>
+{% endif %}
+{% if c.review2 %}{% set r = c.review2 %}
+<section class="panel {{ 'need' if not r.submitted else '' }}" id="review2">
+  <h2>Review 2: the filled form{% if r.dry_run %} <span class="pill warn">dry run</span>{% endif %}{% if r.submitted %} <span class="pill fit-high">sent {{ r.submitted_on }}</span>{% endif %}</h2>
+  <p>Filled {{ r.made_on }} on the {{ r.board }} form: {{ r.counts.filled }} filled, {{ r.counts.mismatch }} differ, {{ r.counts.stopped }} left for you, {{ r.counts.left }} empty by decision. The agent never clicks Submit.</p>
+  {% if r.url %}<p class="muted">Form: <a href="{{ r.url if r.url.startswith('https://') else '#' }}" target="_blank" rel="noopener noreferrer">open</a></p>{% endif %}
+  {% if r.files %}<h3>Attach yourself</h3><ul>{% for f in r.files %}<li>{{ f.label }}: <code>{{ f.why }}</code></li>{% endfor %}</ul>{% endif %}
+  {% if r.consent %}<h3>Consent boxes (your Submit accepts them)</h3><ul>{% for x in r.consent %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  {% if r.needs %}<h3>Needs you on the form ({{ r.needs|length }})</h3><ul>{% for x in r.needs %}<li><strong>{{ x.kind }}</strong>: {{ x.label }}: {{ x.why }}</li>{% endfor %}</ul>{% endif %}
+  <details open><summary>Field-by-field check ({{ r.fields|length }})</summary>
+    <table class="check"><thead><tr><th>Field</th><th>Decided</th><th>The page shows</th><th>Status</th></tr></thead><tbody>
+    {% for f in r.fields %}<tr class="st-{{ f.status }}"><td>{{ f.label }}{{ ' *' if f.required }}</td><td>{{ f.expected }}</td><td>{{ f.actual }}</td><td>{{ f.status }}{% if f.why %}: {{ f.why }}{% endif %}</td></tr>{% endfor %}
+    </tbody></table>
+  </details>
+  {% for n in r.shots %}<a href="/job/{{ app_id }}/r2/{{ n }}.png"><img class="page" src="/job/{{ app_id }}/r2/{{ n }}.png" alt="Screenshot {{ n }} of the filled form" width="850"></a>{% endfor %}
+  <p>Final step on the form: <strong>{{ r.submit or 'Submit' }}</strong>, your click.</p>
+  {% if not r.dry_run and not r.submitted and c.live_stage == 'pdf approved' %}
+  <form method="post" action="/job/{{ app_id }}/submitted" data-confirm="Did you click Submit on the form yourself, and did the site confirm it?">
+    <button class="btn primary" type="submit">I submitted it: record the application</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
 {% if c.needs_person %}
 <section class="panel need">
   <h2>Needs you ({{ c.needs_person|length }})</h2>

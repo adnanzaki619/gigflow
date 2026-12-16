@@ -111,3 +111,16 @@ dd { margin: 2px 0 0; }
 .bar .btn { margin: 0; flex: 1 1 140px; max-width: 320px; }
 .bar-space { height: 84px; }
 .job .hint { display: block; font-size: .8rem; margin-top: 4px; }
+
+table.check { width: 100%; border-collapse: collapse; font-size: 0.9em; }
+table.check th, table.check td { border-bottom: 1px solid #e3e5e8; padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: break-word; }
+tr.st-mismatch td { background: #fdecec; }
+tr.st-stopped td { background: #fff7e0; }
+@media (max-width: 640px) {
+  table.check thead { display: none; }
+  table.check tr { display: block; border-bottom: 1px solid #e3e5e8; padding: 4px 0; }
+  table.check td { display: block; border: 0; padding: 1px 4px; }
+  table.check td:first-child { font-weight: 600; }
+  table.check td:nth-child(2)::before { content: "Decided: "; color: #667; }
+  table.check td:nth-child(3)::before { content: "The page shows: "; color: #667; }
+}
