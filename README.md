@@ -131,7 +131,7 @@ has 44 entries):
 job_agent/        the package (cli, sources, filters, discover, recheck, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
 examples/         sample profile, sample discovery file and the made-up eval set
 hooks/            git hooks of the privacy guard
-tests/            502 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
+tests/            504 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
 .github/          CI: tests on Python 3.12 and 3.13, then the public eval suites
 ```
 

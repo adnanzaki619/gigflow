@@ -320,9 +320,9 @@ def test_render_markdown(conn):
                           fit_fn=lambda f: ("high", "android", "Match | strong.", True, ""), fit_limit=1, today=TODAY)
     text = discover.render(result, TODAY)
     assert text.startswith("# Job list, 2030-05-20")
-    assert "| 1 | high | Android | Acme | Android Engineer |" in text
-    assert "Match / strong." in text  # a pipe in a reason cannot break the table
-    assert "not fit-checked yet (1" in text and "Android Developer / Kotlin" in text
+    assert "| 1 | high | Android | Acme | Android Developer / Kotlin |" in text  # a pipe in a title cannot break the table
+    assert "Match / strong." in text
+    assert "not fit-checked yet (1" in text and "| Android Engineer |" in text
 
 
 def test_known_matches_ids_in_any_link(conn, tmp_path):
@@ -456,3 +456,34 @@ def test_hn_who_is_hiring(conn):
     result = discover.run(conn, discover.Config([], hn=True), fetcher(pages), today=TODAY)
     assert [l.found.company for l in result.kept] == ["Acme AI"]
     assert result.kept[0].growth.startswith("HN Who is hiring")
+
+
+def test_prepass_skips_clear_mismatches_and_age_does_not_lower_rank(conn):
+    exp = "3+ years of professional experience."
+    pages = {GH: gh_board(
+        (1, "AI Engineer", "Toronto", exp + " This role is open to US citizens or permanent residents only."),
+        (2, "AI Engineer, Agents (Spanish speaking)", "Toronto", exp),
+        (3, "Software Engineer (Ruby)", "Toronto", exp + " AI-first team, coding agents, Claude Code, LLM features."),
+        (4, "Android Engineer", "Toronto", exp + " We do not sponsor visas."),
+        (5, "Android Developer", "Toronto", exp))}
+    pages[GH]["jobs"][4]["first_published"] = "2029-01-01T00:00:00Z"  # an old post that is still up
+    checked = []
+    result = discover.run(conn, discover.Config([Target("Acme", greenhouse="acme")]), fetcher(pages),
+                          fit_fn=lambda f: (checked.append(f.job_id), ("high", "android", "x", True, ""))[1], today=TODAY)
+    assert sorted(checked) == ["4", "5"]
+    skipped = {l.found.job_id: l.prepass for l in result.kept if l.prepass}
+    assert skipped["1"].startswith("US citizenship") and "spanish" in skipped["2"].lower() and "ruby" in skipped["3"].lower()
+    by_id = {l.found.job_id: l for l in result.kept}
+    assert "the post says no visa sponsorship (fine for a Canada role)" in by_id["4"].blockers
+    assert sorted(l.found.job_id for l in result.kept[:2]) == ["4", "5"]  # same fit and kind: the old post is not ranked down
+    text = discover.render(result, TODAY)
+    assert "Skipped before the fit check by the rule pre-pass (3)" in text
+
+
+def test_repost_is_marked(conn):
+    exp = "3+ years of professional experience."
+    config = discover.Config([Target("Acme", greenhouse="acme")])
+    discover.run(conn, config, fetcher({GH: gh_board((1, "Android Engineer", "Toronto", exp))}), today=TODAY)
+    discover.run(conn, config, fetcher({GH: gh_board((2, "Android Engineer", "Toronto", exp))}), today=TODAY)
+    result = discover.run(conn, config, fetcher({GH: gh_board((2, "Android Engineer", "Toronto", exp))}), today=TODAY)
+    assert any(b.startswith("reposted") for b in result.kept[0].blockers)

@@ -220,21 +220,22 @@ class Lead:
     blockers: list[str] = field(default_factory=list)
     rank: int = 0  # the place of the kind in the priority (AI first, then Android, by default)
     growth: str = ""
+    prepass: str = ""  # why the rule pre-pass skips the fit check (a clear mismatch), "" when it does not
 
     @property
     def kept(self) -> bool:
         return self.verdict.keep and not self.handled
 
     def sort_key(self) -> tuple:
-        posted = self.found.posted or "0000-00-00"
-        return (0 if self.eligible else 1, FIT_ORDER.get(self.fit, 3), self.rank, _neg_day(posted), self.verdict.tier,
+        # No age penalty (his decision): a post that is still on its board is as good as a new one.
+        return (0 if self.eligible else 1, FIT_ORDER.get(self.fit, 3), bool(self.prepass), self.rank, self.verdict.tier,
                 self.found.company.lower(), self.found.title.lower())
 
     def prescore(self) -> tuple:
         """Order for the fit checks when the limit is below the number of leads: the likely best first."""
         senior = any(b.startswith("Senior") for b in self.verdict.blockers)
         abroad_unstated = self.verdict.tier >= 3
-        return (min(self.verdict.tier, 2), self.rank, senior, abroad_unstated, _neg_day(self.found.posted or "0000-00-00"))
+        return (min(self.verdict.tier, 2), self.rank, senior, abroad_unstated, self.found.company.lower(), self.found.title.lower())
 
 
 def _neg_day(day: str) -> int:
@@ -402,7 +403,9 @@ def run(
     # Earlier fit results are reused; new ones up to the limit, the likely best first.
     result = RunResult(leads, boards, closed, notes=notes)
     kept = [l for l in leads if l.kept]
+    mark_reposts(conn, kept)
     for lead in kept:
+        lead.prepass = filters.prepass(lead.found, lead.verdict)
         row = conn.execute("SELECT fit, variant, fit_reason, first_seen FROM leads WHERE key = ?", (lead.found.key,)).fetchone()
         if row:
             lead.first_seen = row["first_seen"]
@@ -412,7 +415,7 @@ def run(
                 result.fit_reused += 1
     limit = config.fit_limit if fit_limit is None else fit_limit
     if fit_fn is not None:
-        for lead in sorted((l for l in kept if not l.fit), key=Lead.prescore)[: max(0, limit)]:
+        for lead in sorted((l for l in kept if not l.fit and not l.prepass), key=Lead.prescore)[: max(0, limit)]:
             progress(f"fit check: {lead.found.company}, {lead.found.title}")
             try:
                 fit, variant, reason, eligible, why = fit_fn(lead.found)
@@ -426,6 +429,17 @@ def run(
                 conn.execute("UPDATE leads SET fit = ?, variant = ?, fit_reason = ? WHERE key = ?",
                              (lead.fit, lead.variant, lead.fit_reason, lead.found.key))
     return result
+
+
+def mark_reposts(conn: sqlite3.Connection, kept: list[Lead]) -> None:
+    """A kept post whose company and title match an earlier lead under another key (closed or seen before): reposted."""
+    for lead in kept:
+        rows = conn.execute("SELECT key, title, first_seen, stage FROM leads WHERE company = ? AND key != ? AND source != 'list'",
+                            (lead.found.company, lead.found.key)).fetchall()
+        earlier = [r for r in rows if norm(r["title"]) == norm(lead.found.title) and r["stage"] == "closed"]
+        if earlier:
+            first = min(r["first_seen"] for r in earlier)
+            lead.blockers.append(f"reposted (an earlier post with this title, first seen {first}, closed)")
 
 
 # --- the Markdown list ----------------------------------------------------------------
@@ -449,6 +463,7 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
     kept = result.kept
     fits = {k: sum(1 for l in kept if l.fit == k) for k in ("high", "medium", "low")}
     unchecked = sum(1 for l in kept if not l.fit)
+    skipped = [l for l in kept if not l.fit and l.prepass]
     reached = [b for b in result.boards if not b.error]
     refused = [b for b in result.boards if b.refused]
     failed = [b for b in result.boards if b.error and not b.refused]
@@ -457,8 +472,8 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
         f"# {title}, {today.isoformat()}",
         "",
         "Made by `job-agent discover`. Research only: no application, no account, no form, no message. Every row was "
-        "open on the employer's public job board on this day. Ranked by fit (high, medium, low, not checked), then "
-        "kind (AI-first and FDE before Android), then posting date (newer first). Pay is a flag, never a filter: "
+        "open on the employer's public job board on this day (still live); the age of a post does not lower its rank. Ranked by fit (high, medium, low, not checked), then "
+        "kind (AI-first and FDE before Android), then place. Pay is a flag, never a filter: "
         "\"pay below range\" means a stated base range whose top is under CAD 110,000 or USD 150,000. "
         "The fit and the reason come from the fit check (the model); the place, level "
         "and blockers come from rules over the text of the post: check them on the post.",
@@ -467,7 +482,8 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
         "",
         f"- Boards read: {len(reached)} of {len(result.boards)} ({len({b.target.name for b in result.boards})} companies).",
         f"- Postings found: {result.found}. Kept by the filters: {len(kept)}. Already in the tracker or database: {len(handled)}.",
-        f"- Fit: high {fits['high']}, medium {fits['medium']}, low {fits['low']}, not checked {unchecked} "
+        f"- Fit: high {fits['high']}, medium {fits['medium']}, low {fits['low']}, not checked {unchecked - len(skipped)}, "
+        f"skipped by the rule pre-pass {len(skipped)} "
         f"({result.fit_checked} checked now, {result.fit_reused} from earlier runs).",
     ]
     if result.closed:
@@ -475,7 +491,7 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
     if result.fit_errors:
         lines.append(f"- Fit checks that failed: {len(result.fit_errors)} (listed at the end).")
     checked = [l for l in kept if l.fit]
-    waiting = [l for l in kept if not l.fit]
+    waiting = [l for l in kept if not l.fit and not l.prepass]
     lines += ["", "## Fit-checked", "",
               "| # | Fit | Kind | Company | Title | Location / remote rule | Level | Pay | Posted | Link | Why | Blockers | Startup / growth |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -503,6 +519,9 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
                 f"{_cell(v.level)} | {_cell(v.pay)} | {f.posted or '-'} | [link]({f.url}) | "
                 f"{_cell('; '.join(lead.blockers)) if lead.blockers else '-'} | {_cell(lead.growth)} |"
             )
+    if skipped:
+        lines += ["", f"## Skipped before the fit check by the rule pre-pass ({len(skipped)})", ""]
+        lines += [f"- {_cell(l.found.company)}, {_cell(l.found.title)} ([link]({l.found.url})): {l.prepass}" for l in skipped]
     if result.notes:
         lines += ["", "## Application limits", ""] + [f"- {n}" for n in result.notes.values()]
     if handled:

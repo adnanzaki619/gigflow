@@ -208,6 +208,36 @@ def pay(text: str, region: str, rules: Rules) -> tuple[str, bool]:
     return label, bool(floor and pick[2] < floor)
 
 
+# --- the rule pre-pass before the fit check (clear mismatches cost no model call) -----------
+
+US_PERSON_ONLY = re.compile(
+    r"(US|U\.S\.|United States) citizens?\s+(or|and)\s+(lawful\s+)?permanent residents?|must be a (US|U\.S\.) citizen|"
+    r"green card holders? only|(US|U\.S\.) citizenship (is )?required",
+    re.I,
+)
+OTHER_LANGUAGE = re.compile(
+    r"(fluen\w*|proficien\w*|native)\s+(in\s+)?(spanish|german|japanese|portuguese|mandarin|chinese|korean|italian|dutch|"
+    r"polish|swedish|hebrew|arabic|turkish)|\b(spanish|german|japanese|portuguese|mandarin|korean|italian|dutch|arabic)[- ]speaking",
+    re.I,
+)
+OFF_STACK_TITLE = re.compile(r"\b(golang|ruby|rails|php|\.net|c#|scala|rust|elixir|c\+\+|ios)\b|\(go\)", re.I)
+
+
+def prepass(found: Found, verdict: "Verdict") -> str:
+    """Why a kept post is a clear mismatch that needs no fit check; "" when the fit check should run."""
+    text = found.text or ""
+    if US_PERSON_ONLY.search(text):
+        return "US citizenship or permanent residence required"
+    m = OTHER_LANGUAGE.search(text) or OTHER_LANGUAGE.search(found.title)
+    if m:
+        return f"another language required ({m.group(0).strip()})"
+    if verdict.kind == "ai (post text)":
+        m = OFF_STACK_TITLE.search(found.title)
+        if m:
+            return f"general software post in a stack he does not have ({m.group(0)})"
+    return ""
+
+
 def years_asked(text: str) -> int | None:
     """The largest "N+ years" of experience the post asks for (up to 15), or None."""
     found = []
@@ -313,6 +343,8 @@ def judge(found: Found, rules: Rules, sponsors: bool = False) -> Verdict:
     blockers += more
     if CA_CITIZEN.search(text):
         blockers.append("Canadian citizenship or PR asked")
+    if NO_SPONSOR.search(text):
+        blockers.append("the post says no visa sponsorship" + (" (fine for a Canada role)" if tier == 0 else ""))
     if FRENCH.search(text):
         blockers.append("French asked")
     if found.employment and NOT_FULL_TIME.search(found.employment):

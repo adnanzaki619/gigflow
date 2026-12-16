@@ -14,7 +14,9 @@ One entry per finished milestone, newest first.
   checks; the stated pay range is read (Ashby compensation summary, ranges in the text) and a range below the
   floor of the file is marked, never dropped; a "startup / growth" mark from the file or the a16z portfolio board
   (cached 30 days). Experimental source: the newest Hacker News "Who is hiring" thread through the official Algolia
-  HN API (`[sources] hn = true`).
+  HN API (`[sources] hn = true`). No age penalty: a post still on its board ranks by fit, kind and place only; a
+  rule pre-pass skips the fit check for clear mismatches (US citizens or permanent residents only, another language
+  required, a general post in a stack not held); reposts and an explicit "no visa sponsorship" are marked.
 - Form filler (M4): `job-agent fill` fills Greenhouse and Ashby forms in the installed Chrome (Playwright, dedicated
   profile) and stops at the file picker, consent boxes, CAPTCHA, sign-in and account walls, undecided required
   fields and Submit, which it never clicks. Review 2 card: screenshots, field-by-field check, files to attach,
