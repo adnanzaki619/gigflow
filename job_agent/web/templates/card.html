@@ -152,7 +152,7 @@
   {% for a in c.answers %}
   <article class="answer" id="answer-{{ a.n }}">
     <div class="q">{{ a.n }}. {{ a.field }}
-      <span class="muted">{{ a.kind }}{{ ', required' if a.required }}</span></div>
+      <span class="muted">{{ a.kind }}{{ ', required' if a.required }}{{ ', at most %d characters (%d now)'|format(a.limit, a.answer|length) if a.limit }}</span></div>
     {% if a.kind == 'file' %}
       <div class="text file">The resume PDF of this application{{ ' (final)' if c.live_stage in ('pdf sent', 'pdf approved') else ' (preview, see above)' }}.</div>
     {% else %}
@@ -166,7 +166,7 @@
     {% if a.editable %}
     <details class="edit"><summary>Edit this answer</summary>
       <form method="post" action="/job/{{ app_id }}/answer/{{ a.n }}" class="stack">
-        <textarea name="text" rows="7" maxlength="20000" aria-label="Answer {{ a.n }}">{{ a.answer }}</textarea>
+        <textarea name="text" rows="7" maxlength="{{ a.limit or 20000 }}" aria-label="Answer {{ a.n }}">{{ a.answer }}</textarea>
         <button class="btn" type="submit">Save my text</button>
       </form>
     </details>

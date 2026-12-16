@@ -401,6 +401,22 @@ def test_edit_answer_refusals(world, client):
     assert (world.folder / "answers.json").read_bytes() == before
 
 
+def test_edit_answer_keeps_to_the_limit_of_the_field(world, client):
+    for name in ("answers.json", "review1.json"):
+        doc = json.loads((world.folder / name).read_text(encoding="utf-8"))
+        for f in doc["fields" if name == "answers.json" else "answers"]:
+            if f["n"] == 3:
+                f["limit"] = 20
+        (world.folder / name).write_text(json.dumps(doc), encoding="utf-8")
+    html = client.get(f"/job/{JOB}").text
+    assert "at most 20 characters" in html and 'maxlength="20"' in html
+    client.post(f"/job/{JOB}/answer/3", data={"text": "x" * 21})
+    assert "at most 20 characters for this field; your text has 21" in client.get(f"/job/{JOB}").text
+    client.post(f"/job/{JOB}/answer/3", data={"text": "I built it."})
+    answers = json.loads((world.folder / "answers.json").read_text(encoding="utf-8"))
+    assert next(f for f in answers["fields"] if f["n"] == 3)["answer"] == "I built it."
+
+
 def test_edit_answer_only_while_waiting_for_review_1(world, client):
     conn = db.connect(world.db_path)
     with conn:

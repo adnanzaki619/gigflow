@@ -33,6 +33,9 @@ from .intake import PLACEHOLDER, TODO_TEXT, VARIANTS
 from .propose import BASE, Source, _numbers, kit_sources, norm_id, strip_resume
 
 MODEL = "sonnet"
+# Text limits that a board does not publish before submit (seen on real forms). A limit found on the page or in the
+# label wins; a limit in a saved form.json (written by hand or by the form filler) is kept when the form is read again.
+BOARD_LIMITS = {"icims": {"long": 700, "text": 300}}  # iCIMS, 2026-12-15: shown only on submit
 SAME_QUESTION = 0.7  # word overlap (Jaccard) from which a bank answer is reused as is
 ANSWER_K_EACH, ANSWER_K_BASE, ANSWER_K_MAX, BANK_K = 15, 30, 60, 4  # sizes of the retrieval for the answers
 CLOSE_QUESTION = 0.4  # from which it is given to the model as the base of the draft
@@ -115,6 +118,19 @@ Requirements:
 - Reply with the JSON object only.
 """
 
+SHORTEN = """\
+{prompt}
+Your previous reply had answers that are longer than the form takes:
+{details}
+
+Reply again with one JSON object in the same shape, with answers for only these questions. Keep the facts and the
+sources of your previous answer, and keep each answer within its limit (characters, spaces included).
+
+<previous_reply>
+{reply}
+</previous_reply>
+"""
+
 REPAIR = """\
 {prompt}
 Your previous reply was not accepted: {error}
@@ -141,6 +157,7 @@ class Field:
     options: tuple[str, ...] = ()
     note: str = ""
     section: str = ""
+    limit: int = 0  # most characters the form takes (0: not known)
 
 
 @dataclass(frozen=True)
@@ -237,14 +254,38 @@ def form_to_dict(form: Form, fetched: str, source: str) -> dict[str, Any]:
         "board": form.board, "post": form.post, "form_page": form.page, "fetched": fetched, "fetched_with": source,
         "todo": form.todo,
         "fields": [{"n": f.index, "label": f.label, "type": f.type, "kind": f.kind, "required": f.required,
-                    "options": list(f.options), "note": f.note, "section": f.section} for f in form.fields],
+                    "options": list(f.options), "note": f.note, "section": f.section, "limit": f.limit}
+                   for f in form.fields],
     }
+
+
+_LIMIT = re.compile(r"(?i)\b(?:max(?:imum)?(?: of)?|up to|no more than|at most|limit(?:ed)? (?:of|to))\s+(\d[\d,]*)\s*(?:characters|chars)\b"
+                    r"|\b(\d[\d,]*)\s*(?:characters|chars) (?:max(?:imum)?|or (?:less|fewer)|limit)\b")
+
+
+def limit_of(f: Field, board: str = "") -> int:
+    """The character limit of a text field: its own, one stated in the label or note, else the board's default."""
+    if f.limit:
+        return f.limit
+    if m := _LIMIT.search(f"{f.label} {f.note}"):
+        return int((m.group(1) or m.group(2)).replace(",", ""))
+    if f.kind in ("text", "long"):
+        return BOARD_LIMITS.get(board.split(" ")[0].lower(), {}).get(f.kind, 0)
+    return 0
+
+
+def with_limits(form: Form, saved: Form | None = None) -> Form:
+    """Each field with its limit; a limit of a saved form.json for the same label is kept."""
+    known = {_norm(f.label): f.limit for f in (saved.fields if saved else ()) if f.limit}
+    fields = tuple(replace(f, limit=f.limit or known.get(_norm(f.label), 0) or limit_of(f, form.board))
+                   for f in form.fields)
+    return replace(form, fields=fields)
 
 
 def form_from_dict(data: dict[str, Any]) -> Form:
     fields = tuple(Field(int(f["n"]), str(f["label"]), str(f.get("type", "")), str(f.get("kind", "other")),
                          bool(f.get("required")), tuple(f.get("options", ())), str(f.get("note", "")),
-                         str(f.get("section", ""))) for f in data.get("fields", []))
+                         str(f.get("section", "")), int(f.get("limit") or 0)) for f in data.get("fields", []))
     return Form(str(data.get("board", "")), str(data.get("post", "")), str(data.get("form_page", "")), fields,
                 str(data.get("todo", "")))
 
@@ -296,7 +337,7 @@ def load_form(
     code, text = runner(root, url, board)
     messages: list[str] = []
     if code == 0:
-        form = parse_form_text(text)
+        form = with_limits(parse_form_text(text), saved)
         if not form.fields:
             raise AnswersError(f"The form tool gave no fields: {text.strip()[-300:]}")
         path.write_bytes((json.dumps(form_to_dict(form, f"{now:%Y-%m-%d %H:%M}", "tools/show-form.ps1"),
@@ -304,7 +345,7 @@ def load_form(
         return form, messages
     if saved is not None and saved.fields:
         messages.append(f"The form was not fetched (exit {code}); the saved form.json is used.")
-        return saved, messages
+        return with_limits(saved), messages
     if code == 2:
         reason = " ".join(text.split())[:300] or "this board cannot be read by the tool"
         form = Form("unknown", "", url, (), todo=reason)
@@ -670,7 +711,10 @@ def _decided_text(rows: list[Row]) -> str:
 
 
 def _limit_text(f: Field) -> str:
-    return f" Limit: {f.note}" if f.note else ""
+    out = f" Limit: {f.note}" if f.note else ""
+    if f.limit:
+        out += f" At most {f.limit} characters, spaces included (the form refuses a longer text)."
+    return out
 
 
 def _related_block(retrieved: rag.Retrieved | None) -> str:
@@ -813,11 +857,27 @@ def check_row(row: Row, sources: dict[str, Source], unseen: set[str] | None = No
         low, high, n = int(limits.group(1)), int(limits.group(2)), _sentences(answer)
         if not low <= n <= high:
             flags.append(f"{n} sentences, the question asks for {low} to {high}")
-    if m := re.search(r"(?i)\b(?:max(?:imum)?(?: of)?|up to|no more than|under|at most)\s+(\d+)\s+(words|characters)", f.label + " " + f.note):
-        size = len(answer.split()) if m.group(2).lower() == "words" else len(answer)
+    if m := re.search(r"(?i)\b(?:max(?:imum)?(?: of)?|up to|no more than|under|at most)\s+(\d+)\s+(words)", f.label + " " + f.note):
+        size = len(answer.split())
         if size > int(m.group(1)):
             flags.append(f"{size} {m.group(2).lower()}, the limit is {m.group(1)}")
     return replace(row, flags=tuple(flags))
+
+
+def over_limit(row: Row) -> bool:
+    return bool(row.field.limit and len(row.answer) > row.field.limit)
+
+
+def enforce_limits(rows: list[Row]) -> list[Row]:
+    """A text longer than the limit of its field cannot go into the form: it needs him (flag and reason)."""
+    out = []
+    for r in rows:
+        if over_limit(r):
+            why = f"{len(r.answer)} characters, the form takes at most {r.field.limit}: shorten it"
+            out.append(replace(r, flags=r.flags + (why,), needs=r.needs or why))
+        else:
+            out.append(r)
+    return out
 
 
 def check_repeats(rows: list[Row]) -> list[Row]:
@@ -875,13 +935,15 @@ def resolve(
             rows.append(Row(f, st.answer, "standing", st.ids, st.needs, st.flags, st.note))
             continue
         match, score = bank_match(conn, f) if use_bank else (None, 0.0)
-        if match is not None and score >= SAME_QUESTION and _usable_bank_answer(f, match["answer"]):
+        fits = not f.limit or len(match["answer"]) <= f.limit if match is not None else True
+        if match is not None and score >= SAME_QUESTION and _usable_bank_answer(f, match["answer"]) and fits:
             bid = f"BANK{match['id']}"
             bank_texts[bid] = match["answer"]
             note = f"approved earlier answer ({match['approved_on']}), same question (match {score:.2f})"
             rows.append(Row(f, match["answer"], "bank", (bid,), note=note))
             continue
-        if f.kind in ("text", "long") and (f.required or f.kind == "long" and match is not None and score >= CLOSE_QUESTION):
+        if f.kind in ("text", "long") and (f.required or f.kind == "long" and match is not None and score >= CLOSE_QUESTION
+                                           or not fits and score >= SAME_QUESTION):
             base = ""
             if match is not None and score >= CLOSE_QUESTION:
                 base = match["answer"]
@@ -975,7 +1037,8 @@ def _write_section(notes: Path, section: str) -> None:
 def json_record(app_id: str, form: Form, rows: list[Row], when: datetime, use_bank: bool) -> str:
     def one(r: Row) -> dict[str, Any]:
         return {"n": r.field.index, "field": r.field.label, "type": r.field.type, "kind": r.field.kind,
-                "required": r.field.required, "options": list(r.field.options), "answer": r.answer,
+                "required": r.field.required, "options": list(r.field.options), "limit": r.field.limit,
+                "answer": r.answer,
                 "source": r.source, "source_ids": list(r.ids), "needs_person": r.needs, "flags": list(r.flags),
                 "note": r.note, "base": r.base}
 
@@ -1051,10 +1114,22 @@ def run_answers(
         prompt = build_prompt(root, posting, variant, resume, proposal, todo, decided, retrieved)
         drafts, calls = ask_drafts(brain, prompt, {f.index for f, _ in todo})
         wanted = {f.index for f, _ in todo}
+        limits = {f.index: f.limit for f, _ in todo if f.limit}
+        long_ones = {n: len(d[0]) for n, d in drafts.items() if n in limits and len(d[0]) > limits[n]}
+        if long_ones:
+            details = "\n".join(f"- question {n}: {size} characters, the limit is {limits[n]}" for n, size in long_ones.items())
+            reply = brain.ask(SHORTEN.format(prompt=prompt, details=details, reply=json.dumps(
+                {"answers": [{"n": n, "answer": drafts[n][0], "sources": list(drafts[n][1])} for n in long_ones]})),
+                model=MODEL)
+            calls += 1
+            try:
+                drafts.update({n: d for n, d in parse_drafts(reply, set(long_ones)).items() if d[0]})
+            except ValueError as e:
+                messages.append(f"The shorter answers were not usable ({e}): the long ones go to you.")
         rows = [_apply_draft(r, drafts.get(r.field.index)) if r.field.index in wanted else r for r in rows]
         lowered = {k.lower(): v for k, v in sources.items()}
         rows = [check_row(r, lowered, unseen) if r.source == "draft" and r.answer else r for r in rows]
-    rows = check_repeats(rows)
+    rows = check_repeats(enforce_limits(rows))
 
     _write_section(notes, render_section(form, rows, now, calls, use_bank))
     json_path = folder / "answers.json"

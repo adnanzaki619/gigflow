@@ -165,6 +165,7 @@ def _answer_rows(answers: dict[str, Any], pdf_path: str) -> list[dict[str, Any]]
             answer = pdf_path or "(no PDF: the build is not ready)"
         rows.append({
             "n": f.get("n"), "field": f.get("field", ""), "kind": f.get("kind", ""), "required": bool(f.get("required")),
+            "limit": int(f.get("limit") or 0),
             "answer": answer, "source": f.get("source", "none"), "source_ids": f.get("source_ids", []),
             "flags": f.get("flags", []), "needs_person": f.get("needs_person", ""), "note": f.get("note", ""),
         })
@@ -258,7 +259,8 @@ def render_review_md(d: dict[str, Any]) -> str:
     for r in d["answers"]:
         ids = f"; {', '.join(r['source_ids'])}" if r["source_ids"] else ""
         text = r["answer"] or "(no answer)"
-        out += [f"{r['n']}. {r['field']} [{r['kind']}{', required' if r['required'] else ''}]", f"   {text}",
+        limit = f", at most {r['limit']} characters ({len(r['answer'])} now)" if r.get("limit") else ""
+        out += [f"{r['n']}. {r['field']} [{r['kind']}{', required' if r['required'] else ''}{limit}]", f"   {text}",
                 f"   - Source: {r['source']}{ids}"]
         out += [f"   - {f}" for f in r["flags"]]
         if r["needs_person"]:

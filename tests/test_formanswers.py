@@ -621,3 +621,49 @@ def test_cli_answers(root, monkeypatch, capsys, tmp_path):
     out = capsys.readouterr().out
     assert "need an answer" in out and "draft 2" in out and "needs you: Preferred pizza topping: personal" in out
     assert "CHECK 23." in out  # one sentence is below the "2 to 3 sentences" of the question
+
+
+# --- text limits of the fields (bug of 2026-12-15: iCIMS shows them only on submit) ------------------------
+
+SHORT_FORM = """\
+Board: iCIMS. Post: Mobile Engineer | Springfield, ON
+Form page: https://careers-example.icims.com/jobs/1/x/job
+- Name [String; REQUIRED]
+- Why do you want to work here? [LongText; REQUIRED]
+- Tell us about a feature (max 40 characters) [LongText; REQUIRED]
+"""
+
+
+def test_limits_come_from_the_label_the_board_and_a_saved_form():
+    form = fa.with_limits(fa.parse_form_text(SHORT_FORM))
+    assert [f.limit for f in form.fields] == [300, 700, 40]
+    edited = fa.Form("Ashby", "", "", (fa.Field(1, "Why do you want to work here?", "LongText", "long", True, limit=250),))
+    again = fa.with_limits(fa.parse_form_text(FORM_TEXT), edited)
+    assert next(f for f in again.fields if f.label == "Why do you want to work here?").limit == 250
+    assert next(f for f in again.fields if f.label.startswith("Anything else")).limit == 0  # Ashby: none known
+
+
+def test_a_draft_over_the_limit_is_shortened_once_then_goes_to_him(conn, root):
+    long_text = "I like the product and the team. " * 3
+    first = draft_reply((2, "I like it.", ["POST"], ""), (3, long_text, ["POST"], ""))
+    shorter = draft_reply((3, "I like the product.", ["POST"], ""))
+    result, brain = run(conn, root, replies=[first, shorter], form=runner(SHORT_FORM))
+    assert result.model_calls == 2 and "the limit is 40" in brain.prompts[1]
+    assert "At most 40 characters" in brain.prompts[0]
+    row = by_label(result, "Tell us about")
+    assert row.answer == "I like the product." and not row.needs
+    saved = json.loads((root / "applications" / "jobs" / APP_ID / "answers.json").read_text())
+    assert next(f for f in saved["fields"] if f["n"] == 3)["limit"] == 40
+
+    still_long = draft_reply((3, long_text, ["POST"], ""))
+    result, _ = run(conn, root, replies=[first, still_long], form=runner(SHORT_FORM))
+    row = by_label(result, "Tell us about")
+    assert "the form takes at most 40" in row.needs and any("at most 40" in f for f in row.flags)
+
+
+def test_a_bank_answer_over_the_limit_is_not_reused_as_is(conn, root):
+    seed(conn, "Why do you want to work here?", "Because " + "the work is good. " * 60)
+    result, brain = run(conn, root, replies=[draft_reply((2, "The work is good.", ["POST"], ""),
+                                                         (3, "Short.", ["POST"], ""))], form=runner(SHORT_FORM))
+    row = by_label(result, "Why do you want")
+    assert row.source == "draft" and row.answer == "The work is good." and "Approved earlier answer" in brain.prompts[0]

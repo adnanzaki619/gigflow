@@ -192,10 +192,14 @@ def edit_answer(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, n: int, t
     def change(rows: list[dict[str, Any]]) -> bool:
         for f in rows:
             if f.get("n") == n:
+                limit = int(f.get("limit") or 0)
+                if limit and len(text) > limit:
+                    raise DataError(f"The form takes at most {limit} characters for this field; your text has {len(text)}.")
                 if f.get("kind") == "file" or str(f.get("answer", "")).startswith(review.FILE_ANSWER):
                     raise DataError("The resume file is not a text: it cannot be edited here.")
                 f["answer"] = text
                 f["edited_by_you"] = True
+                f["flags"] = [x for x in f.get("flags", []) if "the form takes at most" not in x]
                 if text:
                     f["needs_person"] = ""
                 return True
