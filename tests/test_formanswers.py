@@ -63,6 +63,8 @@ WRITING_RULES = """\
 - 2026-01-02 09:00. His words: "use the shared story". Decision: the story of the 700 modules is a form topic.
 - 2026-01-03. His words: "ok". Decision: other.
 - 2026-01-03 11:00. His words: "again". Decision: another one.
+- 2026-01-04 (Example Corp Engineer II, `jobs\\2026-01-04-example`). His words: "yes". Decision: the 40 apps story.
+- 2026-01-05 (late). His words: "fine". Decision: a late one.
 """
 
 POINTS = """\
@@ -491,6 +493,8 @@ def test_source_ids_are_checked():
 @pytest.mark.parametrize("raw,expected", [
     ("wr9:2026-01-02 09:00", "wr9:2026-01-02 09:00"), ("WR9: 2026-01-03", "wr9:2026-01-03"), ("wr8", "WR8"),
     ("Post", "POST"), ("bank 12", "BANK12"), ("PL R13", "R13"), ("C: Kotlin", "c:kotlin"),
+    ("WR9:2026-12-14 (Microsoft", "wr9:2026-12-14"), ("WR9:2026-12-14 (Microsoft Engineer II, jobs)", "wr9:2026-12-14"),
+    ("WR9:2026-12-06 02:27 (late)", "wr9:2026-12-06 02:27"),
 ])
 def test_norm_source(raw, expected):
     assert fa.norm_source(raw) == expected
@@ -502,6 +506,14 @@ def test_writing_rule_ids_and_log_entries():
     assert "700 modules" in found["wr9:2026-01-02 09:00"].text and "700" in found["wr9:2026-01-02"].text
     assert "another one" in found["wr9:2026-01-03"].text and "another one" in found["wr9:2026-01-03 11:00"].text
     assert "other" in found["wr9:2026-01-03"].text and "other" not in found["wr9:2026-01-03 11:00"].text.replace("another", "")
+
+
+def test_log_entries_with_a_label_in_parentheses_are_ids_of_their_own_date():
+    found = fa.writing_rule_sources(WRITING_RULES)
+    assert "40 apps" in found["wr9:2026-01-04"].text and "40 apps" not in found["wr9:2026-01-03"].text
+    assert "a late one" in found["wr9:2026-01-05"].text
+    # The id that the model wrote with the label cut at the parenthesis passes the check (evals-mcp report).
+    assert check(drafted("I told the story of 40 apps. Next.", ["WR9:2026-01-04 (Example"])).flags == ()
 
 
 def test_log_ids_and_number_check():

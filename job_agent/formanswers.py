@@ -98,7 +98,8 @@ Requirements:
   claims table, the earlier jobs and the Skills items of <point_library> as "PL1", "PL3" and "PL4"; part B of
   <fact_bank> as "FB-B"; a keyword row of part C as "C:" and the keyword (for example "C:Kotlin"); the base
   resume as "BASE"; section 8 of <writing_rules> as "WR8"; an entry of its log (section 9) as "WR9:" and
-  the date, with the time if the entry has one (for example "WR9:2026-12-06 02:27"); the job post as "POST"
+  the date, with the time if the entry has one (for example "WR9:2026-12-06 02:27"), never the label in
+  parentheses that follows the date; the job post as "POST"
   (only for statements about the post or the company); the approved resume changes as "PROPOSAL"; an
   approved earlier answer as "BANK" and its number. Cite only ids that you read in the texts above.
 - Follow <writing_rules>: the topics that stay out (section 5, and the exceptions that the log of section 9
@@ -637,7 +638,8 @@ def writing_rule_sources(rules: str) -> dict[str, Source]:
         found["WR8"] = Source(m.group(0))
     log = re.search(r"(?ms)^## 9\..*\Z", text)
     body_text = log.group(0) if log else ""
-    entries = list(re.finditer(r"(?m)^- (\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?\.", body_text))
+    # "- 2026-12-14." or "- 2026-12-14 02:27." or "- 2026-12-14 (Microsoft ..., `jobs\\...`)." or "- 2026-12-15 (late)."
+    entries = list(re.finditer(r"(?m)^- (\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?(?:\.| \()", body_text))
     for n, entry in enumerate(entries):
         end = entries[n + 1].start() if n + 1 < len(entries) else len(body_text)
         body = body_text[entry.start():end].strip()
@@ -654,7 +656,8 @@ def norm_source(raw: str) -> str:
     low = t.lower()
     if low in ("post", "proposal", "wr8", "base"):
         return "BASE" if low == "base" else low.upper()
-    if m := re.fullmatch(r"(?i)wr ?9[: ]\s*(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d))?", t):
+    # The label of a log entry may follow the date: "WR9:2026-12-14 (Microsoft ...)", also cut off ("(Microsoft").
+    if m := re.fullmatch(r"(?i)wr ?9[: ]\s*(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d))?(?:\s*\(.*)?", t):
         return f"wr9:{m.group(1)}" + (f" {m.group(2)}" if m.group(2) else "")
     if m := re.fullmatch(r"(?i)(?:bank|answer)[ :#-]*(\d+)", t):
         return f"BANK{m.group(1)}"
