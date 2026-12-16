@@ -5,8 +5,9 @@
 A human-in-the-loop job application agent. It reads a posting, checks the fit, proposes
 changes to a resume, drafts form answers from texts you approved before, and shows you
 the result. **Nothing is submitted without a human click:** the agent never sends an
-application, never enters anything into a live form, and every change to a document is a
-proposal that you accept or reject first.
+application. It fills application forms, but it stops before every submit, password,
+CAPTCHA, consent box and file picker, and every change to a document is a proposal that
+you accept or reject first.
 
 I built it for my own job search, so it is shaped by a real workflow: one person, a few
 resume variants, a private "kit" of true facts, and a rule that every claim in a resume or
@@ -51,8 +52,8 @@ Needs Python 3.12 or newer. The sample data is made up: no private data is neede
 ```powershell
 py -3 -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
-.venv\Scripts\python -m pytest -q                      # 405 tests, no network, no model
-.venv\Scripts\gigflow doctor                         # config, sample profile, is `claude` on PATH
+.venv\Scripts\python -m pytest -q                      # 517 tests, no network, no model
+.venv\Scripts\gigflow doctor                           # config, sample profile, is `claude` on PATH
 .venv\Scripts\gigflow eval --dataset public --suite all --stub
 ```
 
@@ -60,7 +61,7 @@ To see the retrieval on the made-up kit, copy `examples/eval-sample/workspace` t
 outside the repository and point the app at it:
 
 ```powershell
-$env:GIGFLOW_DATA = "C:\temp\gigflow-data"          # any empty folder
+$env:GIGFLOW_DATA = "C:\temp\gigflow-data"            # any empty folder
 $env:GIGFLOW_SEARCH_ROOT = "C:\temp\sample-workspace" # the copy of examples/eval-sample/workspace
 .venv\Scripts\gigflow rag screen reader accessibility
 ```
@@ -132,10 +133,10 @@ has 44 entries):
 ## Layout
 
 ```
-gigflow/        the package (cli, sources, filters, discover, recheck, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
+gigflow/          the package (cli, sources, filters, discover, recheck, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
 examples/         sample profile, sample discovery file and the made-up eval set
 hooks/            git hooks of the privacy guard
-tests/            504 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
+tests/            517 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
 .github/          CI: tests on Python 3.12 and 3.13, then the public eval suites
 ```
 
