@@ -16,7 +16,7 @@ an answer must trace back to that kit.
 
 | Step | Command | What happens |
 | --- | --- | --- |
-| Discover | `job-agent discover` | Reads the public job-board APIs of Greenhouse, Ashby and Lever (and careers pages with schema.org `JobPosting` data) for the companies of a discovery file; keeps the posts that match the targets (role, level, place and visa, no clearance), skips what the tracker or database already holds, runs the fit check on the most likely ones (a limit per run, earlier results reused) and writes a ranked Markdown list. `--recheck <list>` checks older lists and marks closed posts. robots.txt and every refusal are respected. |
+| Discover | `job-agent discover` | Reads the public job-board APIs of Greenhouse, Ashby and Lever (and careers pages with schema.org `JobPosting` data) for the companies of a discovery file; keeps the posts that match the targets (role, level, place and visa, no clearance), skips what the tracker or database already holds, runs the fit check on the most likely ones (a limit per run, earlier results reused) and writes a ranked Markdown list (fit, then the kind priority of the file, then date). Pay is read and flagged, never filtered; a "startup / growth" mark comes from the file or the a16z portfolio board. `--recheck <list>` checks older lists and marks closed posts. robots.txt and every refusal are respected. |
 | Intake | `job-agent intake <url>` | Saves the posting and makes a job folder and a database row. No model call. |
 | Fit | `job-agent fit <job>` | One model call: eligibility, best resume variant, fit, keyword table. |
 | Proposals | `job-agent propose <job>` | One model call proposes resume changes as exact old text, new text and source ids. Python then checks every change; no file is edited. |
@@ -131,7 +131,7 @@ has 44 entries):
 job_agent/        the package (cli, sources, filters, discover, recheck, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
 examples/         sample profile, sample discovery file and the made-up eval set
 hooks/            git hooks of the privacy guard
-tests/            492 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
+tests/            501 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
 .github/          CI: tests on Python 3.12 and 3.13, then the public eval suites
 ```
 

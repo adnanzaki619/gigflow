@@ -10,7 +10,10 @@ One entry per finished milestone, newest first.
   against the tracker and the database; one post per city collapsed; employer application limits shown; fit check
   on the likely best posts with a limit per run and earlier results reused; ranked Markdown list. New `leads` table:
   a lead gone from a fully read board is `closed`. `--recheck` checks older job lists (CSV or Markdown) and sets
-  closed ones to `closed`.
+  closed ones to `closed`. Kind priority (AI-first and FDE before Android by default) orders the list and the fit
+  checks; the stated pay range is read (Ashby compensation summary, ranges in the text) and a range below the
+  floor of the file is marked, never dropped; a "startup / growth" mark from the file or the a16z portfolio board
+  (cached 30 days).
 - Form filler (M4): `job-agent fill` fills Greenhouse and Ashby forms in the installed Chrome (Playwright, dedicated
   profile) and stops at the file picker, consent boxes, CAPTCHA, sign-in and account walls, undecided required
   fields and Submit, which it never clicks. Review 2 card: screenshots, field-by-field check, files to attach,

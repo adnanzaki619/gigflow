@@ -96,6 +96,13 @@ CREATE TABLE IF NOT EXISTS leads (
     closed_on    TEXT NOT NULL DEFAULT ''
 );
 
+-- Marks of a company from a public source (a16z portfolio board), checked again after 30 days.
+CREATE TABLE IF NOT EXISTS company_marks (
+    company     TEXT PRIMARY KEY,
+    mark        TEXT NOT NULL DEFAULT '',
+    checked_on  TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_applications_stage ON applications(stage);
 CREATE INDEX IF NOT EXISTS idx_leads_board ON leads(source, board);
 CREATE INDEX IF NOT EXISTS idx_events_application ON events(application_id);

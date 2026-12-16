@@ -148,6 +148,14 @@ class Rules:
     max_years: int = 5  # a post that asks for more is above level II to III
     senior_max_years: int = 4  # a "Senior" post that asks for this or less is a stretch he can try
     associate_min_years: int = 2  # an "Associate" title only when the post asks for this or more
+    priority: tuple[str, ...] = ("ai", "android")  # order of the kinds within one fit level, and for the fit checks
+    pay_min_cad: int = 110_000  # a stated base range whose top is below this is marked "below range" (never dropped)
+    pay_min_usd: int = 150_000
+
+    def kind_rank(self, kind: str) -> int:
+        base = kind.split(" ")[0]
+        index = self.priority.index(base) if base in self.priority else len(self.priority)
+        return index * 2 + (1 if "(post text)" in kind else 0)
 
 
 @dataclass
@@ -159,6 +167,45 @@ class Verdict:
     remote_rule: str = ""
     tier: int = 9  # 0 Canada, 1 remote that may include Canada, 2 abroad with sponsorship stated, 3 not stated
     blockers: list[str] = field(default_factory=list)
+    pay: str = ""  # the stated range, as read
+    below_pay: bool = False
+
+
+# --- pay (a flag, never a filter) -----------------------------------------------
+
+_AMOUNT = r"(\d{2,3}(?:[,.]\d{3})+|\d{2,3}(?:\.\d+)?\s?[kK])"
+_CUR = r"(CA\$|C\$|CAD\s?\$?|US\$|USD\s?\$?|\$)"
+PAY_RANGE = re.compile(
+    _CUR + r"\s?" + _AMOUNT + r"\s?(CAD|USD)?\s*(?:-|\u2013|\u2014|to)\s*" + r"(?:CA\$|C\$|CAD|US\$|USD|\$)?\s?" + _AMOUNT
+    + r"\s?(CAD|USD)?",
+)
+
+
+def _money(text: str) -> int:
+    text = text.replace(" ", "")
+    if text[-1] in "kK":
+        return int(float(text[:-1]) * 1000)
+    return int(re.sub(r"[,.]", "", text))
+
+
+def pay(text: str, region: str, rules: Rules) -> tuple[str, bool]:
+    """(the stated base range, below the competitive mid-level range?). Region: "Canada", "United States" or other."""
+    ranges = []
+    for m in PAY_RANGE.finditer(text or ""):
+        low, high = _money(m.group(2)), _money(m.group(4))
+        if not (30_000 <= low <= high <= 1_000_000):
+            continue
+        marks = " ".join(x or "" for x in (m.group(1), m.group(3), m.group(5)))
+        currency = "CAD" if re.search(r"CA\$|C\$|CAD", marks) else ("USD" if re.search(r"US\$|USD", marks) else "")
+        ranges.append((currency, low, high))
+    if not ranges:
+        return "", False
+    home = {"Canada": "CAD", "United States": "USD"}.get(region, "")
+    pick = next((r for r in ranges if r[0] == home), None) or next((r for r in ranges if not r[0]), None) or ranges[0]
+    currency = pick[0] or home
+    label = f"{currency or '$'} {pick[1]:,}-{pick[2]:,}" + (" + equity" if re.search(r"\bequity\b", text, re.I) else "")
+    floor = {"CAD": rules.pay_min_cad, "USD": rules.pay_min_usd}.get(currency)
+    return label, bool(floor and pick[2] < floor)
 
 
 def years_asked(text: str) -> int | None:
@@ -270,4 +317,8 @@ def judge(found: Found, rules: Rules, sponsors: bool = False) -> Verdict:
         blockers.append("French asked")
     if found.employment and NOT_FULL_TIME.search(found.employment):
         blockers.append(found.employment)
-    return Verdict(True, "", kind, level, rule, tier, blockers)
+    region = "Canada" if tier == 0 or "Canada" in rule else ("United States" if rule.startswith("United States") else "")
+    stated, below = pay(text, region, rules)
+    if below:
+        blockers.append("pay below range")
+    return Verdict(True, "", kind, level, rule, tier, blockers, stated, below)

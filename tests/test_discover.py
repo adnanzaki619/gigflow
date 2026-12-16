@@ -64,7 +64,7 @@ def found(title="Android Engineer", location="Toronto, ON", text="You have 3+ ye
 
 
 GH = "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true"
-ASHBY = "https://api.ashbyhq.com/posting-api/job-board/sample"
+ASHBY = "https://api.ashbyhq.com/posting-api/job-board/sample?includeCompensation=true"
 LEVER = "https://api.lever.co/v0/postings/demo?mode=json"
 
 
@@ -156,7 +156,8 @@ def test_greenhouse_ashby_lever_and_page():
         ASHBY: {"jobs": [
             {"id": "aaaaaaaa-1111-2222-3333-444444444444", "title": "AI Engineer", "location": "Remote",
              "secondaryLocations": [{"location": "Toronto"}], "isRemote": True, "publishedAt": "2030-05-02T00:00:00Z",
-             "jobUrl": "https://jobs.ashbyhq.com/sample/aaaaaaaa-1111-2222-3333-444444444444", "descriptionPlain": "Agents."},
+             "jobUrl": "https://jobs.ashbyhq.com/sample/aaaaaaaa-1111-2222-3333-444444444444", "descriptionPlain": "Agents.",
+             "compensation": {"compensationTierSummary": "CA$140K - CA$180K"}},
             {"id": "hidden", "title": "Hidden", "isListed": False}]},
         LEVER: [{"id": "bbbbbbbb-1111-2222-3333-444444444444", "text": "Mobile Developer",
                  "categories": {"location": "Vancouver", "commitment": "Full-time"}, "createdAt": 1904000000000,
@@ -173,6 +174,7 @@ def test_greenhouse_ashby_lever_and_page():
     assert "Build Android apps." in gh.text
     ash = sources.ashby(f, "sample", "Sample")
     assert len(ash) == 1 and ash[0].remote and ash[0].location == "Remote; Toronto" and ash[0].posted == "2030-05-02"
+    assert ash[0].text.startswith("Compensation: CA$140K - CA$180K")
     lev = sources.lever(f, "demo", "Demo")[0]
     assert lev.employment == "Full-time" and "2+ years" in lev.text and lev.posted.startswith("2030")
     pg = sources.page(f, "https://careers.placeholder.test/jobs")[0]
@@ -318,7 +320,7 @@ def test_render_markdown(conn):
                           fit_fn=lambda f: ("high", "android", "Match | strong.", True, ""), fit_limit=1, today=TODAY)
     text = discover.render(result, TODAY)
     assert text.startswith("# Job list, 2030-05-20")
-    assert "| 1 | high | Acme | Android Engineer |" in text
+    assert "| 1 | high | Android | Acme | Android Engineer |" in text
     assert "Match / strong." in text  # a pipe in a reason cannot break the table
     assert "not fit-checked yet (1" in text and "Android Developer / Kotlin" in text
 
@@ -372,7 +374,7 @@ def test_recheck_marks_closed_and_skips_applied(conn, tmp_path):
 
     trk_mod.import_csv(conn, trk)
     conn.execute("UPDATE applications SET stage = 'proposal sent' WHERE id = '2030-01-01-acme-mobile'")
-    pages = {ASHBY: {"jobs": [{"id": uuid_open}]},
+    pages = {"https://api.ashbyhq.com/posting-api/job-board/sample": {"jobs": [{"id": uuid_open}]},
              "https://boards-api.greenhouse.io/v1/boards/acme/jobs/4455667": {"id": 4455667},
              "https://other.test/jobs/1234567": "<html><h1>Sorry, this job is no longer available</h1></html>",
              "https://blocked.test/jobs/2222222": 403}
@@ -386,3 +388,52 @@ def test_recheck_marks_closed_and_skips_applied(conn, tmp_path):
     lines = recheck.render_section(results)
     assert "- `2030-01-01-acme-mobile`" in lines
     assert conn.execute("SELECT count(*) FROM leads WHERE source = 'list' AND stage = 'closed'").fetchone()[0] == 3
+
+
+# --- priority, pay, growth --------------------------------------------------------------
+
+@pytest.mark.parametrize("text,region,label,below", [
+    ("The base salary range is CA$131,800 - CA$150,000 plus equity.", "Canada", "CAD 131,800-150,000 + equity", False),
+    ("Compensation: $120K - $140K", "United States", "USD 120,000-140,000", True),
+    ("US: $160,000 to $200,000 USD; Canada: $100,000 - $130,000 CAD", "Canada", "CAD 100,000-130,000", False),
+    ("Salary: $95,000 - $105,000", "Canada", "CAD 95,000-105,000", True),
+    ("$45 - $60 per hour", "Canada", "", False),
+    ("No pay stated.", "Canada", "", False),
+])
+def test_pay_is_read(text, region, label, below):
+    assert filters.pay(text, region, filters.Rules()) == (label, below)
+
+
+def test_pay_below_range_is_kept_and_marked():
+    v = filters.judge(found(text="3+ years of experience. Salary: $80,000 - $95,000."), filters.Rules())
+    assert v.keep and v.pay == "CAD 80,000-95,000" and "pay below range" in v.blockers
+
+
+def test_priority_orders_kinds_within_a_fit(conn):
+    exp = "3+ years of professional experience."
+    pages = {GH: gh_board((1, "Android Engineer", "Toronto", exp), (2, "AI Engineer", "Toronto", exp),
+                          (3, "Forward Deployed Engineer", "Toronto", exp))}
+    order = []
+    result = discover.run(conn, discover.Config([Target("Acme", greenhouse="acme")]), fetcher(pages),
+                          fit_fn=lambda f: (order.append(f.job_id), ("high", "ai", "x", True, ""))[1], today=TODAY)
+    assert [l.found.job_id for l in result.kept][-1] == "1"  # Android after the AI and FDE posts of the same fit
+    assert order[-1] == "1"  # and fit-checked after them
+    rules = filters.Rules(priority=("android", "ai"))
+    assert rules.kind_rank("android") < rules.kind_rank("ai") < rules.kind_rank("ai (post text)")
+
+
+def test_growth_marks_from_the_file_and_the_a16z_board(conn):
+    pages = {GH: gh_board((1, "AI Engineer", "Toronto", "3+ years of experience.")),
+             "https://jobs.a16z.com/company/acme": "<html><title>Acme | Andreessen Horowitz</title></html>",
+             "https://jobs.a16z.com/company/other-co": "<html><title>Jobs at Andreessen Horowitz Companies | Andreessen Horowitz</title></html>"}
+    f = fetcher(pages)
+    config = discover.Config([Target("Acme", greenhouse="acme", growth="Series B 2030"), Target("Other Co", lever="other")],
+                             a16z=True)
+    marks = discover.company_marks(conn, f, config.targets, TODAY, True)
+    assert marks == {"Acme": "Series B 2030; a16z portfolio"}
+    calls = len(f.opener.calls)
+    assert discover.company_marks(conn, f, config.targets, TODAY, True) == marks
+    assert len(f.opener.calls) == calls  # cached for 30 days
+    result = discover.run(conn, config, f, today=TODAY)
+    assert result.kept[0].growth == "Series B 2030; a16z portfolio"
+    assert "Series B 2030; a16z portfolio |" in discover.render(result, TODAY)

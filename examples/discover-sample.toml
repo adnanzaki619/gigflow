@@ -7,9 +7,13 @@ max_years = 5               # a post that asks for more years is above the targe
 senior_max_years = 4        # a "Senior" post that asks for this or less is kept as a stretch
 associate_min_years = 2     # an "Associate" title is kept only when the post asks for this or more
 fit_limit = 15              # new fit checks (model calls) per run; earlier results are reused
+priority = ["ai", "android"] # order of the kinds within one fit level and for the fit checks
+pay_min_cad = 110000        # pay is a flag, never a filter: a stated range whose top is below is marked
+pay_min_usd = 150000
 
 [[company]]
 name = "Example Robotics"
+growth = "Series B 2030"      # a startup / growth mark from a public source, shown in the list
 greenhouse = "examplerobotics"   # board name of boards-api.greenhouse.io
 sponsors = true                  # abroad: keep posts that do not mention a visa
 
@@ -26,3 +30,6 @@ lever = "demoapps"               # api.lever.co/v0/postings/<name>; add lever_re
 [[company]]
 name = "Placeholder Inc"
 pages = ["https://careers.placeholder.example/jobs"]   # a careers page with schema.org JobPosting data
+
+[sources]
+a16z = false                # true: mark companies whose page is on the a16z portfolio job board

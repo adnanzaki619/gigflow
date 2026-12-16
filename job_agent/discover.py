@@ -47,6 +47,7 @@ class Config:
     targets: list[Target]
     rules: filters.Rules = field(default_factory=filters.Rules)
     fit_limit: int = 15
+    a16z: bool = False  # mark companies of the a16z portfolio board ("startup / growth")
 
 
 def load_config(path: Path) -> Config:
@@ -67,7 +68,7 @@ def load_config(path: Path) -> Config:
             name=str(item["name"]).strip(), greenhouse=str(item.get("greenhouse", "")).strip(),
             ashby=str(item.get("ashby", "")).strip(), lever=str(item.get("lever", "")).strip(),
             lever_region=str(item.get("lever_region", "")).strip(), pages=tuple(str(p) for p in pages),
-            sponsors=bool(item.get("sponsors", False)), max_applications=int(item.get("max_applications", 0)),
+            sponsors=bool(item.get("sponsors", False)), growth=str(item.get("growth", "")).strip(), max_applications=int(item.get("max_applications", 0)),
             window_days=int(item.get("window_days", 0)),
         )
         if not (target.greenhouse or target.ashby or target.lever or target.pages):
@@ -83,8 +84,12 @@ def load_config(path: Path) -> Config:
         senior_max_years=int(raw.get("senior_max_years", filters.Rules.senior_max_years)),
         associate_min_years=int(raw.get("associate_min_years", filters.Rules.associate_min_years)),
         exclude_titles=str(raw.get("exclude_titles", "")),
+        priority=tuple(raw.get("priority", filters.Rules.priority)),
+        pay_min_cad=int(raw.get("pay_min_cad", filters.Rules.pay_min_cad)),
+        pay_min_usd=int(raw.get("pay_min_usd", filters.Rules.pay_min_usd)),
     )
-    return Config(targets, rules, int(raw.get("fit_limit", 15)))
+    extra = data.get("sources") or {}
+    return Config(targets, rules, int(raw.get("fit_limit", 15)), bool(extra.get("a16z", False)))
 
 
 # --- what is already handled --------------------------------------------------------
@@ -150,6 +155,38 @@ def limit_note(target: Target, known: Known, today: date) -> str:
     return f"{target.name} limit: {left} of {target.max_applications} applications left in {target.window_days} days"
 
 
+# --- startup / growth marks ------------------------------------------------------------
+
+MARK_DAYS = 30
+
+
+def company_marks(conn: sqlite3.Connection, fetcher: sources.Fetcher, targets: list[Target], today: date,
+                  check_a16z: bool) -> dict[str, str]:
+    """The growth mark of each company: its `growth` text, plus "a16z portfolio" when its page is on the a16z board
+    (checked again after 30 days; a refused or failed check keeps the last answer)."""
+    marks = {}
+    for t in targets:
+        found = [t.growth] if t.growth else []
+        if check_a16z:
+            row = conn.execute("SELECT mark, checked_on FROM company_marks WHERE company = ?", (t.name,)).fetchone()
+            fresh = row and row["checked_on"] and date.fromisoformat(row["checked_on"]) > today - timedelta(days=MARK_DAYS)
+            mark = row["mark"] if row else ""
+            if not fresh:
+                try:
+                    mark = "a16z portfolio" if sources.a16z_member(fetcher, t.name) else ""
+                    with conn:
+                        conn.execute("INSERT INTO company_marks (company, mark, checked_on) VALUES (?, ?, ?) "
+                                     "ON CONFLICT(company) DO UPDATE SET mark = excluded.mark, checked_on = excluded.checked_on",
+                                     (t.name, mark, today.isoformat()))
+                except sources.FetchError:
+                    pass
+            if mark:
+                found.append(mark)
+        if found:
+            marks[t.name] = "; ".join(found)
+    return marks
+
+
 # --- leads -----------------------------------------------------------------------
 
 @dataclass
@@ -163,6 +200,8 @@ class Lead:
     eligible: bool = True
     first_seen: str = ""
     blockers: list[str] = field(default_factory=list)
+    rank: int = 0  # the place of the kind in the priority (AI first, then Android, by default)
+    growth: str = ""
 
     @property
     def kept(self) -> bool:
@@ -170,14 +209,14 @@ class Lead:
 
     def sort_key(self) -> tuple:
         posted = self.found.posted or "0000-00-00"
-        return (0 if self.eligible else 1, FIT_ORDER.get(self.fit, 3), _neg_day(posted), self.verdict.tier,
+        return (0 if self.eligible else 1, FIT_ORDER.get(self.fit, 3), self.rank, _neg_day(posted), self.verdict.tier,
                 self.found.company.lower(), self.found.title.lower())
 
     def prescore(self) -> tuple:
         """Order for the fit checks when the limit is below the number of leads: the likely best first."""
         senior = any(b.startswith("Senior") for b in self.verdict.blockers)
-        kind = {"android": 0, "ai": 0, "ai (post text)": 1}.get(self.verdict.kind, 2)
-        return (self.verdict.tier, senior, kind, _neg_day(self.found.posted or "0000-00-00"))
+        abroad_unstated = self.verdict.tier >= 3
+        return (min(self.verdict.tier, 2), self.rank, senior, abroad_unstated, _neg_day(self.found.posted or "0000-00-00"))
 
 
 def _neg_day(day: str) -> int:
@@ -305,6 +344,7 @@ def run(
     wanted = {norm(x) for x in only}
     targets = [t for t in config.targets if not wanted or norm(t.name) in wanted]
     known = load_known(conn, tracker_csv)
+    marks = company_marks(conn, fetcher, targets, today, config.a16z)
     leads: list[Lead] = []
     boards: list[sources.BoardResult] = []
     closed = 0
@@ -324,7 +364,8 @@ def run(
                 seen_keys.add(found.key)
                 keys.add(found.key)
                 verdict = filters.judge(found, config.rules, target.sponsors)
-                lead = Lead(found, verdict, known.match(found), blockers=list(verdict.blockers))
+                lead = Lead(found, verdict, known.match(found), blockers=list(verdict.blockers),
+                            rank=config.rules.kind_rank(verdict.kind), growth=marks.get(target.name, ""))
                 if note and lead.kept:
                     lead.blockers.append(note)
                 leads.append(lead)
@@ -374,6 +415,10 @@ def _cell(text: str) -> str:
     return " ".join(str(text or "").replace("|", "/").split()) or "-"
 
 
+def _kind(kind: str) -> str:
+    return {"ai": "AI", "ai (post text)": "AI (post text)", "android": "Android"}.get(kind, kind or "-")
+
+
 def _why(lead: Lead) -> str:
     if lead.fit_reason:
         return lead.fit_reason
@@ -394,7 +439,9 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
         "",
         "Made by `job-agent discover`. Research only: no application, no account, no form, no message. Every row was "
         "open on the employer's public job board on this day. Ranked by fit (high, medium, low, not checked), then "
-        "posting date (newer first). The fit and the reason come from the fit check (the model); the place, level "
+        "kind (AI-first and FDE before Android), then posting date (newer first). Pay is a flag, never a filter: "
+        "\"pay below range\" means a stated base range whose top is under CAD 110,000 or USD 150,000. "
+        "The fit and the reason come from the fit check (the model); the place, level "
         "and blockers come from rules over the text of the post: check them on the post.",
         "",
         "## Summary",
@@ -411,29 +458,31 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
     checked = [l for l in kept if l.fit]
     waiting = [l for l in kept if not l.fit]
     lines += ["", "## Fit-checked", "",
-              "| # | Fit | Company | Title | Location / remote rule | Level | Posted | Link | Why | Blockers |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+              "| # | Fit | Kind | Company | Title | Location / remote rule | Level | Pay | Posted | Link | Why | Blockers | Startup / growth |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for n, lead in enumerate(checked, start=1):
         f, v = lead.found, lead.verdict
         fit = lead.fit + ("" if lead.eligible else " (not eligible)")
         lines.append(
-            f"| {n} | {fit} | {_cell(f.company)} | {_cell(f.title)} | {_cell(f.location)} / {_cell(v.remote_rule)} | "
-            f"{_cell(v.level)} | {f.posted or '-'} | [link]({f.url}) | {_cell(_why(lead))} | {_cell('; '.join(lead.blockers)) if lead.blockers else '-'} |"
+            f"| {n} | {fit} | {_kind(v.kind)} | {_cell(f.company)} | {_cell(f.title)} | {_cell(f.location)} / {_cell(v.remote_rule)} | "
+            f"{_cell(v.level)} | {_cell(v.pay)} | {f.posted or '-'} | [link]({f.url}) | {_cell(_why(lead))} | "
+            f"{_cell('; '.join(lead.blockers)) if lead.blockers else '-'} | {_cell(lead.growth)} |"
         )
     if not checked:
-        lines.append("| - | - | - | none checked in this run | - | - | - | - | - | - |")
+        lines.append("| - | - | - | - | none checked in this run | - | - | - | - | - | - | - | - |")
     if waiting:
         waiting.sort(key=Lead.prescore)
         shown = waiting[:max_unchecked]
         lines += ["", f"## Kept by the filters, not fit-checked yet ({len(waiting)}; the {len(shown)} most likely shown)", "",
                   "Next runs check these first (the fit limit per run keeps the model calls small).", "",
-                  "| # | Company | Title | Location / remote rule | Level | Posted | Link | Kind | Blockers |",
-                  "|---|---|---|---|---|---|---|---|---|"]
+                  "| # | Kind | Company | Title | Location / remote rule | Level | Pay | Posted | Link | Blockers | Startup / growth |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|"]
         for n, lead in enumerate(shown, start=1):
             f, v = lead.found, lead.verdict
             lines.append(
-                f"| {n} | {_cell(f.company)} | {_cell(f.title)} | {_cell(f.location)} / {_cell(v.remote_rule)} | "
-                f"{_cell(v.level)} | {f.posted or '-'} | [link]({f.url}) | {v.kind} | {_cell('; '.join(lead.blockers)) if lead.blockers else '-'} |"
+                f"| {n} | {_kind(v.kind)} | {_cell(f.company)} | {_cell(f.title)} | {_cell(f.location)} / {_cell(v.remote_rule)} | "
+                f"{_cell(v.level)} | {_cell(v.pay)} | {f.posted or '-'} | [link]({f.url}) | "
+                f"{_cell('; '.join(lead.blockers)) if lead.blockers else '-'} | {_cell(lead.growth)} |"
             )
     if result.notes:
         lines += ["", "## Application limits", ""] + [f"- {n}" for n in result.notes.values()]

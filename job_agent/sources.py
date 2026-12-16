@@ -184,7 +184,7 @@ def greenhouse(fetcher: Fetcher, board: str, company: str = "") -> list[Found]:
 # --- Ashby --------------------------------------------------------------------
 
 def ashby(fetcher: Fetcher, board: str, company: str = "") -> list[Found]:
-    data = fetcher.json(f"https://api.ashbyhq.com/posting-api/job-board/{urllib.parse.quote(board)}")
+    data = fetcher.json(f"https://api.ashbyhq.com/posting-api/job-board/{urllib.parse.quote(board)}?includeCompensation=true")
     out = []
     for job in (data or {}).get("jobs") or []:
         if not isinstance(job, dict) or job.get("isListed") is False:
@@ -198,6 +198,9 @@ def ashby(fetcher: Fetcher, board: str, company: str = "") -> list[Found]:
             locations.append(country)
         workplace = str(job.get("workplaceType") or "")
         text = job.get("descriptionPlain") or html_to_text(job.get("descriptionHtml") or "")
+        summary = (job.get("compensation") or {}).get("compensationTierSummary") if isinstance(job.get("compensation"), dict) else ""
+        if summary:
+            text = f"Compensation: {summary}\n\n{text}"
         out.append(Found(
             "ashby", board, str(job.get("id") or ""), company or board, " ".join(str(job.get("title") or "").split()),
             job.get("jobUrl") or f"https://jobs.ashbyhq.com/{board}/{job.get('id')}",
@@ -305,6 +308,7 @@ class Target:
     lever: str = ""
     lever_region: str = ""
     pages: tuple[str, ...] = ()
+    growth: str = ""  # a startup / growth mark from a public source (e.g. "YC W24", "Series B 2026"), shown in the list
     sponsors: bool = False  # abroad: a post that says nothing about a visa is kept (the employer is known to sponsor)
     max_applications: int = 0
     window_days: int = 0
@@ -342,3 +346,12 @@ def read_target(fetcher: Fetcher, target: Target) -> list[BoardResult]:
             result.error = str(e)
         results.append(result)
     return results
+
+
+def a16z_member(fetcher: Fetcher, name: str) -> bool:
+    """Is the company in the a16z portfolio job board? Its page there has the company's name in the title; an unknown
+    name gets the generic title of the board."""
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    _, page = fetcher.get(f"https://jobs.a16z.com/company/{slug}")
+    m = re.search(r"<title>([^<|]*)\|", page)
+    return bool(m and re.sub(r"[^a-z0-9]", "", m.group(1).lower()) == re.sub(r"[^a-z0-9]", "", name.lower()))
