@@ -404,6 +404,10 @@ def pick_option(f: Field, wanted: str, *, decline: bool = False) -> tuple[str, s
         for o in f.options:
             if key and re.search(rf"\b{re.escape(key)}\b", o.lower()):
                 return o, ""
+        for alias in {"male": ("man", "cis-man", "cisgender man"), "female": ("woman", "cis-woman", "cisgender woman")}.get(key, ()):
+            for o in f.options:
+                if o.lower() == alias:
+                    return o, ""
         if "asian" in key:
             for o in f.options:
                 if "asian" in o.lower():
@@ -519,6 +523,7 @@ def standing_answer(f: Field, profile: dict[str, Any], now: datetime) -> Standin
     name_rules = [
         (r"(?:your |full |legal )?name", "full_name"), (r"(?:legal )?first name|given name", "first_name"),
         (r"(?:legal )?last name|surname|family name", "last_name"), (r"preferred (?:first )?name", "preferred_name"),
+        (r"preferred last name|preferred surname", "last_name"),
         (r"(?:your )?e ?mail(?: address)?", "email"), (r"(?:your )?(?:phone|mobile|telephone|cell)(?: number)?", "phone"),
     ]
     for pattern, key in name_rules:
@@ -532,6 +537,11 @@ def standing_answer(f: Field, profile: dict[str, Any], now: datetime) -> Standin
     if links and re.search(r"\b(link|url|links)\b.*\b(app|apps|portfolio|play store|app store)\b|\btop \d?.?\d? ?apps?\b", label):
         text = " and ".join(f"{a.get('name')}: {a.get('url')}" for a in links if isinstance(a, dict))
         return Standing(text, sid("app_links"), note="he checks that the links open before use")
+
+    exp0 = c.get("experience", {}) or {}
+    if f.kind == "text" and re.fullmatch(r"(?:most recent|current|last|latest|present) (?:employer|company)(?: name)?", label) \
+            and exp0.get("last_employer"):
+        return Standing(str(exp0["last_employer"]), sid("experience.last_employer"))
 
     # where he is, work authorization
     loc = c.get("location", {}) or {}
@@ -555,7 +565,9 @@ def standing_answer(f: Field, profile: dict[str, Any], now: datetime) -> Standin
     if re.fullmatch(r"(?:address |home )?city|city town", label) and (loc.get("address_city") or city):
         key = "address_city" if loc.get("address_city") else "city"
         return Standing(str(loc[key]), sid(f"location.{key}"))
-    if postal and re.fullmatch(r"(?:zip|postal)(?: code)?|zip postal(?: code)?|postal zip(?: code)?|postcode", label):
+    if postal and f.kind == "text" and (
+            re.fullmatch(r"(?:zip|postal)(?: code)?|zip postal(?: code)?|postal zip(?: code)?|postcode", label)
+            or re.search(r"\b(?:zip|postal) code of your (?:primary )?(?:residence|home|address)", label)):
         return Standing(postal, sid("location.postal_code"))
     if re.search(r"\b(website|portfolio|blog)\b", label) and not yn and f.kind != "long" and contact.get("github"):
         return Standing(str(contact["github"]), sid("contact.github"), note="his GitHub is the website he gives")

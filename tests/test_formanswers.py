@@ -314,7 +314,9 @@ def test_self_identification_picks_the_option_of_the_list():
     assert s.answer == "I am not a veteran"
     s = standing("Do you have a disability?", "boolean", False)
     assert s.answer == "No"
-    s = standing("Gender", "select", False, ("Woman", "Man"))
+    s = standing("Gender", "select", False, ("Woman", "Cis-man", "Man"))
+    assert s.answer == "Man" and not s.flags  # "male" is the option "Man" (Greenhouse lists it so)
+    s = standing("Gender", "select", False, ("Woman", "Other"))
     assert s.flags and "check the options" in s.flags[0]
 
 

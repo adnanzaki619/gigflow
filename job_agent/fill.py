@@ -34,6 +34,7 @@ from .db import add_event
 REVIEW2 = "review2"
 PROFILE_DIR = "browser-profile"
 READY_STAGE = "pdf approved"  # a real fill needs the approved PDF and answers
+TIMEOUT = 6000  # ms for one widget action: a field that does not answer is left to him, not waited on
 SUBMIT_WORDS = re.compile(r"(?i)\b(submit|send|apply|finish|complete)\b")
 
 
@@ -156,6 +157,7 @@ SCAN_JS = r"""
     const type = (el.getAttribute('type') || el.tagName).toLowerCase();
     if (['hidden', 'submit', 'button', 'image', 'reset', 'search'].includes(type)) continue;
     if (type !== 'file' && !vis(el) && !(type === 'checkbox' || type === 'radio')) continue;
+    if (el.getAttribute('aria-hidden') === 'true' && type !== 'file') continue;  // a mirror input of a custom select
     if ((type === 'checkbox' || type === 'radio') && !vis(el) && !vis(el.closest('label') || el.parentElement)) continue;
     if (type === 'radio' || (type === 'checkbox' && el.name && document.querySelectorAll('input[type=checkbox][name="' + CSS.escape(el.name) + '"]').length > 1)) {
       const fs = el.closest('fieldset');
@@ -172,16 +174,20 @@ SCAN_JS = r"""
       if (el.checked) groups[g].value = (groups[g].value ? groups[g].value + '; ' : '') + opt;
       continue;
     }
-    const label = labelOf(el);
+    let label = labelOf(el);
+    if (type === 'file' && (!label || /^(attach|upload|browse|choose file)/i.test(label))) {  // the button text is no label
+      const up = upLabel(el.closest('div') || el);
+      label = up && !/^(attach|upload)/i.test(up) ? up : (el.id || el.name || 'file').replace(/[_-]+/g, ' ').replace(/^./, c => c.toUpperCase());
+    }
     const role = el.getAttribute('role') || '';
     let value = el.value || '';
     let options = [];
     if (el.tagName === 'SELECT') { options = [...el.options].map(o => ({key: '', label: txt(o), checked: o.selected})).filter(o => o.label);
       value = el.selectedIndex >= 0 && el.value ? txt(el.options[el.selectedIndex]) : ''; }
     if (role === 'combobox') {  // react-select and similar: the chosen value is shown next to the input
-      const box = el.closest('[class*="container"], [class*="select"], [class*="Select"]') || el.parentElement;
-      const shown = txt(box).replace(label, '').trim();
-      value = value || shown;
+      const box = el.closest('.select__control, [class*="__control"], [class*="-control"]') || el.closest('[class*="container"]') || el.parentElement;
+      const chosen = [...box.querySelectorAll('[class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], [class*="multiValue"] > div:first-child')];
+      value = chosen.length ? chosen.map(txt).join('; ') : value;
     }
     if (type === 'checkbox') value = el.checked ? 'checked' : '';
     out.push({key: key(el), label, tag: el.tagName.toLowerCase(), type: role === 'combobox' ? 'combobox' : type,
@@ -204,7 +210,7 @@ SCAN_JS = r"""
   for (const f of document.querySelectorAll('iframe')) {
     const src = f.getAttribute('src') || '';
     if (/recaptcha|hcaptcha|challenges\.cloudflare|turnstile|arkoselabs|funcaptcha/i.test(src))
-      blockers.push([vis(f) ? 'captcha' : 'captcha-on-submit', /recaptcha/i.test(src) ? 'reCAPTCHA' : /hcaptcha/i.test(src) ? 'hCaptcha' : 'a CAPTCHA']);
+      blockers.push([vis(f) && !/size=invisible/i.test(src) ? 'captcha' : 'captcha-on-submit', /recaptcha/i.test(src) ? 'reCAPTCHA' : /hcaptcha/i.test(src) ? 'hCaptcha' : 'a CAPTCHA']);
   }
   if (document.querySelector('.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]') && !blockers.some(b => b[0].startsWith('captcha')))
     blockers.push(['captcha-on-submit', 'a CAPTCHA (it may appear when the form is sent)']);
@@ -244,38 +250,45 @@ class PlaywrightPage(Page):
         return self.page.evaluate(SCAN_JS)
 
     def fill(self, key: str, value: str) -> None:
-        self._loc(key).fill(value)
+        self._loc(key).fill(value, timeout=TIMEOUT)
 
     def select(self, key: str, option: str) -> None:
-        self._loc(key).select_option(label=option)
+        self._loc(key).select_option(label=option, timeout=TIMEOUT)
 
     def check(self, key: str) -> None:
         loc = self._loc(key)
         try:
             loc.check(timeout=3000)
         except Exception:  # noqa: BLE001 - a styled box hides the input: its label takes the click
-            loc.check(force=True)
+            loc.check(force=True, timeout=TIMEOUT)
 
     def click(self, key: str) -> None:
         loc = self._loc(key)
         info = loc.evaluate("b => [b.getAttribute('type') || '', (b.innerText || b.value || '').trim(), b.getAttribute('role') || '']")
         refuse_submit(*info)
-        loc.click()
+        loc.click(timeout=TIMEOUT)
 
     def combobox_options(self, key: str, typed: str) -> list[str]:
         loc = self._loc(key)
-        loc.click()
+        self.page.keyboard.press("Escape")  # no other menu stays open
+        loc.click(timeout=TIMEOUT)
         if typed:
-            loc.fill(typed)
-        self.page.wait_for_timeout(900)
-        texts = self.page.locator("[role=option]").all_inner_texts()
+            loc.fill(typed, timeout=TIMEOUT)
+        self.page.wait_for_timeout(1200 if typed else 500)
+        texts = self._options(key).all_inner_texts()
         return [" ".join(t.split()) for t in texts if t.strip()]
 
+    def _options(self, key: str):
+        listbox = self._loc(key).get_attribute("aria-controls") or ""
+        if listbox and self.page.locator(f'[id="{listbox}"]').count():
+            return self.page.locator(f'[id="{listbox}"] [role=option]')
+        return self.page.locator("[role=option]:visible")
+
     def combobox_choose(self, key: str, option: str) -> None:
-        opts = self.page.locator("[role=option]")
+        opts = self._options(key)
         for i in range(opts.count()):
             if " ".join(opts.nth(i).inner_text().split()) == option:
-                opts.nth(i).click()
+                opts.nth(i).click(timeout=TIMEOUT)
                 return
         self.page.keyboard.press("Escape")
         raise FillError(f"option not found: {option}")
@@ -308,6 +321,7 @@ class FieldResult:
     status: str = ""  # filled, left, stopped, mismatch
     why: str = ""
     ref: str = ""  # the page key of the field, to read it back
+    chosen: str = ""  # the option that the filler picked, when the field is a list
 
 
 @dataclass
@@ -380,12 +394,13 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
               pause: Callable[[], None] = lambda: None) -> Review2:
     scan = page.scan()
     for kind, what in scan.get("blockers", []):
-        if kind == "captcha-on-submit":
-            review.stops.append({"kind": "captcha", "label": what, "why": "it may appear on submit: he solves it"})
+        if kind.startswith("captcha"):  # never solved by the filler; the fields around it can still be filled
+            why = "it may appear when the form is sent: he solves it" if kind == "captcha-on-submit" else "he solves it"
+            review.stops.append({"kind": "captcha", "label": what, "why": why})
         else:
             review.stops.append({"kind": kind, "label": what, "why": "the filler stops here: he does this himself"})
-    if any(k in ("password", "account", "code", "captcha") for k, _ in scan.get("blockers", [])):
-        return review  # a sign-in wall or a visible CAPTCHA: nothing is filled
+    if any(k in ("password", "account", "code") for k, _ in scan.get("blockers", [])):
+        return review  # a sign-in wall, an account or a code: nothing is filled
     review.submit = " / ".join(dict.fromkeys(scan.get("submits", []))) or "Submit"
     for q in scan.get("fields", []):
         label = re.sub(r"\s*\*\s*$", "", q.get("label") or "").strip()
@@ -432,11 +447,21 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
             review.stops.append({"kind": "limit", "label": res.label, "why": res.why})
             continue
         try:
-            _act(page, q, kind, p.value, options)
+            res.chosen = _act(page, q, kind, p.value, options) or ""
             res.status = "filled"
         except FillError as e:
             res.status, res.why = "stopped", str(e)
             review.stops.append({"kind": "widget", "label": res.label, "why": str(e)})
+        except Exception as e:  # noqa: BLE001 - the page changed under the filler (a re-render): scan again, once
+            again = next((x for x in page.scan().get("fields", []) if x.get("label") == q.get("label")), None)
+            try:
+                if again is None:
+                    raise
+                res.chosen = _act(page, again, kind, p.value, [o["label"] for o in again.get("options", [])]) or ""
+                res.status, res.ref = "filled", again.get("key") or res.ref
+            except Exception as e2:  # noqa: BLE001
+                res.status, res.why = "stopped", f"the field did not take the value ({type(e2).__name__})"
+                review.stops.append({"kind": "widget", "label": res.label, "why": res.why})
         pause()
     # read back what the page shows now
     after = {}
@@ -445,7 +470,9 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
     for res in review.fields:
         q = after.get(res.ref)
         res.actual = q.get("value", "") if q else res.actual
-        if res.status == "filled" and not _same(res.expected, res.actual, res.kind):
+        if res.status == "filled" and not (_same(res.expected, res.actual, res.kind)
+                                           or res.chosen and _same(res.chosen, res.actual, res.kind)
+                                           or res.chosen and res.actual and " ".join(res.actual.split()) in " ".join(res.chosen.split())):
             res.status, res.why = "mismatch", f"the page shows '{res.actual[:80]}'"
     return review
 
@@ -457,7 +484,8 @@ def _same(expected: str, actual: str, kind: str) -> bool:
     return bool(a) and (e == a or e in a or (kind in ("select", "multiselect", "location") and a.startswith(e[:12])))
 
 
-def _act(page: Page, q: dict[str, Any], kind: str, value: str, options: list[str]) -> None:
+def _act(page: Page, q: dict[str, Any], kind: str, value: str, options: list[str]) -> str | None:
+    """Put the value into the field. Returns the option chosen for a list field."""
     t = q.get("type", "")
     key = q.get("key", "")
     if t in ("text", "email", "tel", "url", "number", "textarea", "input", "date") or (t == "" and key):
@@ -468,27 +496,31 @@ def _act(page: Page, q: dict[str, Any], kind: str, value: str, options: list[str
         if option not in options:
             raise FillError(f"no option says '{value}'")
         page.select(key, option)
-        return
+        return option
     if t == "combobox":
-        typed = value if kind != "select" or len(value) > 3 else ""
+        place = re.search(r"(?i)\b(location|city)\b", q.get("label", "")) and "," in value
+        typed = value.split(",")[0].strip() if place else (value if kind != "select" or len(value) > 3 else "")
         found = page.combobox_options(key, "")
         option = _choose(found, value) if found else ""
         if not option:
             found = page.combobox_options(key, typed[:40])
             option = _choose(found, value) or next((o for o in found if o.lower().startswith(value.lower()[:20])), "")
+            if not option and place:  # "Ottawa, Ontario, Canada" -> "Ottawa, Ontario, Canada" or "Ottawa, ON, Canada"
+                parts = [x.strip().lower() for x in value.split(",")]
+                option = next((o for o in found if o.lower().startswith(parts[0]) and parts[-1] in o.lower()), "")
         if not option:
             if hasattr(page, "escape"):
                 page.escape()
             raise FillError(f"no option says '{value}'" + (f" (options: {', '.join(found[:6])})" if found else ""))
         page.combobox_choose(key, option)
-        return
+        return option
     if t in ("radio", "yesno"):
         option = _choose(options, value)
         if not option:
             raise FillError(f"no option says '{value}'")
         target = next(o for o in q["options"] if o["label"] == option)
         (page.click if t == "yesno" else page.check)(target["key"])
-        return
+        return option
     if t == "checkbox" and q.get("tag") == "group":
         wanted = [w.strip() for w in re.split(r";|,", value) if w.strip()]
         for w in wanted:
