@@ -38,7 +38,11 @@
   </fieldset>
 
   <div class="entry"><label>Are you open to working on site?*</label>
-    <div class="yn"><button type="button">Yes</button><button type="button">No</button></div></div>
+    <div class="yn"><button type="button">Yes</button><button type="button">No</button><input type="checkbox" tabindex="-1" name="onsite"></div></div>
+
+  <div class="entry"><label>Do you live in the country you currently reside in, legally authorized to work there?*</label>
+    <div><input type="radio" id="r1" name="resides" value="y"><label for="r1">Yes</label>
+         <input type="radio" id="r2" name="resides" value="n"><label for="r2">No</label></div></div>
 
   <fieldset><legend>Which areas interest you?</legend>
     <label><input type="checkbox" name="areas" value="a"> Mobile</label>

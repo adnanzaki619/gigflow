@@ -445,6 +445,12 @@ def _ask(key: str, why: str) -> Standing:
     return Standing(needs=why, ids=(f"profile:{key}",))
 
 
+def _resides(raw: str) -> bool:
+    """The question means the country where he lives ("the country you currently reside in")."""
+    return bool(re.search(r"country (?:in which |where |that )?you (?:currently )?(?:reside|live|are based)|"
+                          r"country of (?:your )?residence", raw))
+
+
 def standing_answer(f: Field, profile: dict[str, Any], now: datetime) -> Standing | None:
     """The standing answer of the profile for a field, or None if the profile has none."""
     c = _Ctx(profile, now)
@@ -553,7 +559,19 @@ def standing_answer(f: Field, profile: dict[str, Any], now: datetime) -> Standin
         return Standing(needs="relocation: the answer depends on where the job is "
                               f"(profile: in Canada yes; abroad: {loc.get('willing_to_relocate_abroad', 'ask')})",
                         ids=sid("location"))
-    if yn and re.search(r"\b(based|located|live|living|reside|residing)\b.*\b(in|out of|near|around|within)\b", label):
+    if re.search(r"\bspons?or", label):  # "sponorship" is on a real form
+        in_ca = bool(re.search(r"\bcanada\b|\bcanadian\b", raw)) or (country.lower() == "canada" and _resides(raw))
+        in_us = bool(re.search(r"united states|\busa\b|u\.s\.?(?!\w)|\bamerica", raw))
+        auth = c.get("work_authorization", {}) or {}
+        if in_ca and not in_us:
+            return Standing(_yn(bool(auth.get("canada", {}).get("needs_sponsorship_now_or_future"))),
+                            sid("work_authorization.canada.needs_sponsorship_now_or_future"))
+        if in_us and not in_ca:
+            return Standing(_yn(bool(auth.get("united_states", {}).get("needs_sponsorship"))),
+                            sid("work_authorization.united_states.needs_sponsorship"))
+        return Standing(needs="sponsorship: the question names no country, and the answer differs by country "
+                              "(Canada no, United States yes)", ids=sid("work_authorization"))
+    if yn and not _resides(raw) and re.search(r"\b(based|located|live|living|reside|residing)\b.*\b(in|out of|near|around|within)\b", label):
         here = any(w and w.lower() in raw for w in (city, region, country))
         if here:
             return Standing("Yes", sid("location"))
@@ -580,20 +598,8 @@ def standing_answer(f: Field, profile: dict[str, Any], now: datetime) -> Standin
     if re.fullmatch(r"(?:province|state|province state|state province|region)", label):
         text, flag = pick_option(f, str(region))
         return Standing(text, sid("location.region"), flags=(flag,) if flag else ())
-    if re.search(r"\bsponsor", label):
-        in_ca = bool(re.search(r"\bcanada\b|\bcanadian\b", raw))
-        in_us = bool(re.search(r"united states|\busa\b|u\.s\.?(?!\w)|\bamerica", raw))
-        auth = c.get("work_authorization", {}) or {}
-        if in_ca and not in_us:
-            return Standing(_yn(bool(auth.get("canada", {}).get("needs_sponsorship_now_or_future"))),
-                            sid("work_authorization.canada.needs_sponsorship_now_or_future"))
-        if in_us and not in_ca:
-            return Standing(_yn(bool(auth.get("united_states", {}).get("needs_sponsorship"))),
-                            sid("work_authorization.united_states.needs_sponsorship"))
-        return Standing(needs="sponsorship: the question names no country, and the answer differs by country "
-                              "(Canada no, United States yes)", ids=sid("work_authorization"))
     if re.search(r"\b(authori[sz]ed|authori[sz]ation|eligible|legally|legal right|right to work)\b", label) and "work" in label:
-        in_ca = bool(re.search(r"\bcanada\b|\bcanadian\b", raw))
+        in_ca = bool(re.search(r"\bcanada\b|\bcanadian\b", raw)) or (country.lower() == "canada" and _resides(raw))
         in_us = bool(re.search(r"united states|\busa\b|u\.s\.?(?!\w)|\bamerica", raw))
         auth = c.get("work_authorization", {}) or {}
         if in_ca and not in_us:

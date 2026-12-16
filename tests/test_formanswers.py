@@ -669,3 +669,13 @@ def test_a_bank_answer_over_the_limit_is_not_reused_as_is(conn, root):
                                                          (3, "Short.", ["POST"], ""))], form=runner(SHORT_FORM))
     row = by_label(result, "Why do you want")
     assert row.source == "draft" and row.answer == "The work is good." and "Approved earlier answer" in brain.prompts[0]
+
+
+def test_sponsorship_in_the_country_where_he_lives_is_the_canada_answer():
+    s = standing("Do you, now or in the future, require sponorship to work in the country you currently reside in?")
+    assert s.answer == "No" and s.ids == ("profile:work_authorization.canada.needs_sponsorship_now_or_future",)
+
+
+def test_authorized_in_the_country_where_he_lives_is_the_canada_answer():
+    s = standing("Are you authorized to work in the country you currently reside in?")
+    assert s.answer == "Yes" and s.ids == ("profile:work_authorization.canada.authorized",)

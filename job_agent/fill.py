@@ -150,6 +150,17 @@ SCAN_JS = r"""
     }
     return '';
   };
+  const isOption = l => { const f = l.getAttribute('for'); const t = f ? document.getElementById(f) : null;
+    return !!(l.querySelector('input[type=radio], input[type=checkbox]') || (t && /radio|checkbox/i.test(t.type || ''))); };
+  const groupLabel = el => {  // the question of a radio or checkbox group: not the label of one option
+    let p = el.parentElement;
+    for (let i = 0; p && i < 7; i++, p = p.parentElement) {
+      const l = [...p.querySelectorAll(':scope > label, :scope > legend, :scope > div > label, :scope > span > label')]
+        .find(x => !isOption(x) && txt(x));
+      if (l) return txt(l);
+    }
+    return '';
+  };
   const required = (el, label) => !!(el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label));
   const out = [];
   const groups = {};
@@ -158,13 +169,15 @@ SCAN_JS = r"""
     if (['hidden', 'submit', 'button', 'image', 'reset', 'search'].includes(type)) continue;
     if (type !== 'file' && !vis(el) && !(type === 'checkbox' || type === 'radio')) continue;
     if (el.getAttribute('aria-hidden') === 'true' && type !== 'file') continue;  // a mirror input of a custom select
+    if (el.tabIndex === -1 && (type === 'checkbox' || type === 'radio') && el.parentElement && el.parentElement.querySelector(':scope > button')) continue;  // the state box of Yes/No buttons
     if ((type === 'checkbox' || type === 'radio') && !vis(el) && !vis(el.closest('label') || el.parentElement)) continue;
     if (type === 'radio' || (type === 'checkbox' && el.name && document.querySelectorAll('input[type=checkbox][name="' + CSS.escape(el.name) + '"]').length > 1)) {
       const fs = el.closest('fieldset');
       const g = el.name || (fs ? key(fs) : key(el));
       if (!groups[g]) {
         const legend = fs ? txt(fs.querySelector('legend')) : '';
-        groups[g] = {key: '', label: legend || upLabel(el.closest('label') || el), tag: 'group', type, required: false,
+        const glabel = legend || groupLabel(el);
+        groups[g] = {key: '', label: glabel, tag: 'group', type, required: /\*\s*$/.test(glabel),
                      options: [], value: '', maxlength: 0};
         out.push(groups[g]);
       }
@@ -574,8 +587,14 @@ def prepare_plan(conn: sqlite3.Connection, folder: Path, app_id: str, profile: d
     pdfs = sorted(folder.glob("*.pdf"))
     pdf = str(pdfs[0]) if pdfs else ""
     if dry_run:
-        if form is None or not form.fields:
-            raise FillError("No form.json with fields: run `job-agent answers` first.")
+        if form is None or not form.fields:  # read it now (the form tool of the workspace; no model call)
+            root = folder.parent.parent.parent
+            try:
+                form, _ = fa.load_form(folder, root, url, "", now, fa.board_runner(folder))
+            except fa.AnswersError as e:
+                raise FillError(f"The form could not be read: {e}") from None
+        if not form.fields:
+            raise FillError(f"The form has no readable fields: {form.todo or 'unknown board'}")
         return board, page_url, pdf, plan_dry_run(form, conn, profile, now, pdf)
     if stage != READY_STAGE:
         raise FillError(f"{app_id} is at stage '{stage or 'none'}': the form is filled only after the PDF is approved "
@@ -604,9 +623,11 @@ def run_fill(conn: sqlite3.Connection, data_dir: Path, folder: Path, app_id: str
         page.screenshot(shot)
         review.screenshots.append(str(shot))
         path = save_review(data_dir, review)
+        known = conn.execute("SELECT 1 FROM applications WHERE id = ?", (app_id,)).fetchone()
         with conn:
-            add_event(conn, app_id, "review2", f"{'dry run; ' if dry_run else ''}{sum(f.status == 'filled' for f in review.fields)} "
-                                               f"filled, {len(review.stops)} stops")
+            if known:
+                add_event(conn, app_id, "review2", f"{'dry run; ' if dry_run else ''}{sum(f.status == 'filled' for f in review.fields)} "
+                                                   f"filled, {len(review.stops)} stops")
         log(f"Review 2 ready: {path}")
         for s in review.stops:
             log(f"STOP ({s['kind']}): {s['label']}: {s['why']}")

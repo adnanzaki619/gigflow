@@ -147,6 +147,8 @@ def test_fill_a_made_up_form_in_chrome_and_never_submit(chrome_page):
     assert got["Will you now or in the future require sponsorship to work in Canada?"] == ("filled", "No")
     assert got["Country"] == ("filled", "Canada") and got["Are you legally authorized to work in Canada?"] == ("filled", "Yes")
     assert got["Are you open to working on site?"] == ("filled", "Yes")
+    assert "Yes" not in got and "No" not in got  # option labels are never questions
+    assert got["Do you live in the country you currently reside in, legally authorized to work there?"] == ("filled", "Yes")
     assert got["Why do you want to work here?"] == ("filled", "I like the team.")
     assert got["Resume/CV"][0] == "stopped" and got["Favourite pizza topping"][0] == "stopped"
     kinds = {s["kind"] for s in review.stops}
