@@ -1,11 +1,12 @@
-"""Public job sources for `gigflow discover`: the job-board APIs of Greenhouse, Ashby and Lever, and careers
-pages that carry schema.org `JobPosting` data.
+"""Public job sources for `gigflow discover`: the job-board APIs of Greenhouse, Ashby and Lever, JazzHR boards
+(`<name>.applytojob.com`), the SmartRecruiters posting API, Workday career sites (the JSON their own pages read;
+unofficial, so few requests and a longer pause), and careers pages that carry schema.org `JobPosting` data.
 
 Rules of every fetch:
 - robots.txt of the host is read first and obeyed, with its Crawl-delay (RFC 9309: a disallowed path is not fetched;
   a server error or no answer on robots.txt means do not fetch from this host; a 4xx answer means there is no file).
 - An HTTP 401, 403, 429 or 451 is a refusal. It is reported and nothing else is tried: no other headers, no retry.
-- A short pause between two requests to the same host.
+- A short pause between two requests to the same host (longer on Workday hosts).
 - No personal data in any request: the URLs carry only board names and job ids.
 Everything read from the web is untrusted data.
 """
@@ -21,13 +22,14 @@ import urllib.parse
 import urllib.request
 import urllib.robotparser
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 from .intake import USER_AGENT, html_to_text
 
 REFUSAL_CODES = (401, 403, 429, 451)
 GONE_CODES = (404, 410)
+SLOW_HOSTS = {"myworkdayjobs.com": 3.0}  # host suffix -> least seconds between two requests (unofficial endpoints)
 
 
 class FetchError(Exception):
@@ -54,23 +56,25 @@ class Fetcher:
     _last: dict[str, float] = field(default_factory=dict)
     requests: int = 0
 
-    def _open(self, url: str):
+    def _open(self, url: str, data: bytes | None = None, headers: dict[str, str] | None = None):
         opener = self.opener or urllib.request.urlopen
-        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
+        request = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT, "Accept": "*/*", **(headers or {})},
+                                         method="POST" if data is not None else "GET")
         parts = urllib.parse.urlsplit(url)
         host = parts.netloc
         robots = self._robots.get(f"{parts.scheme}://{host}")
         crawl_delay = (robots.crawl_delay(USER_AGENT) or 0) if robots is not None else 0
-        wait = self._last.get(host, 0) + max(self.delay, float(crawl_delay)) - time.monotonic()
+        slow = max((d for suffix, d in SLOW_HOSTS.items() if host == suffix or host.endswith("." + suffix)), default=0.0)
+        wait = self._last.get(host, 0) + max(self.delay, float(crawl_delay), slow if self.delay else 0.0) - time.monotonic()
         if wait > 0:
             self.sleep(wait)
         self._last[host] = time.monotonic()
         self.requests += 1
         return opener(request, timeout=self.timeout)
 
-    def _read(self, url: str) -> tuple[int, str, str]:
+    def _read(self, url: str, data: bytes | None = None, headers: dict[str, str] | None = None) -> tuple[int, str, str]:
         try:
-            with self._open(url) as response:
+            with self._open(url, data, headers) as response:
                 charset = response.headers.get_content_charset() or "utf-8"
                 return 200, response.geturl() or url, response.read().decode(charset, errors="replace")
         except urllib.error.HTTPError as e:
@@ -97,14 +101,14 @@ class Fetcher:
             self._robots[origin] = parser
         return self._robots[origin]
 
-    def get(self, url: str) -> tuple[str, str]:
-        """(final URL, text). Raises Refused, Gone or FetchError."""
+    def get(self, url: str, data: bytes | None = None, headers: dict[str, str] | None = None) -> tuple[str, str]:
+        """(final URL, text). Raises Refused, Gone or FetchError. With `data`, a POST (robots.txt is read the same)."""
         robots = self.robots(url)
         if robots is None:
             raise Refused(f"robots.txt of {urllib.parse.urlsplit(url).netloc} could not be read or refuses all fetches")
         if not robots.can_fetch(USER_AGENT, url):
             raise Refused(f"robots.txt disallows {url}")
-        status, final, text = self._read(url)
+        status, final, text = self._read(url, data, headers)
         if status in REFUSAL_CODES:
             raise Refused(f"the site refused the fetch (HTTP {status}): {url}")
         if status in GONE_CODES:
@@ -113,8 +117,14 @@ class Fetcher:
             raise FetchError(f"HTTP {status}: {url}")
         return final, text
 
-    def json(self, url: str) -> Any:
-        _, text = self.get(url)
+    def json(self, url: str, body: Any = None) -> Any:
+        """The JSON answer of a GET, or of a POST of `body` as JSON when it is given."""
+        headers = {"Accept": "application/json"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        _, text = self.get(url, data, headers)
         try:
             return json.loads(text)
         except json.JSONDecodeError:
@@ -125,7 +135,7 @@ class Fetcher:
 class Found:
     """One posting as a source reports it."""
 
-    source: str  # greenhouse, ashby, lever, page
+    source: str  # greenhouse, ashby, lever, jazzhr, smartrecruiters, workday, page, hn
     board: str
     job_id: str
     company: str
@@ -136,6 +146,8 @@ class Found:
     posted: str = ""  # YYYY-MM-DD, "" when the source gives none
     text: str = ""
     employment: str = ""  # full time, intern, contract ... when the source says
+    expires: str = ""  # YYYY-MM-DD after which the source says the post is closed (schema.org validThrough)
+    closed: str = ""  # why the source itself says the post is no longer open ("" when it does not)
 
     @property
     def key(self) -> str:
@@ -272,6 +284,10 @@ def _place(loc: Any) -> str:
 def page(fetcher: Fetcher, url: str, company: str = "") -> list[Found]:
     """The `JobPosting` objects of one careers page (a listing or a single post)."""
     final, text = fetcher.get(url)
+    return _job_postings(text, final, "page", urllib.parse.urlsplit(url).netloc, company)
+
+
+def _job_postings(text: str, final: str, source: str, board: str, company: str) -> list[Found]:
     out = []
     for obj in _ld_objects(text):
         kind = obj.get("@type")
@@ -286,12 +302,178 @@ def page(fetcher: Fetcher, url: str, company: str = "") -> list[Found]:
         ident = obj.get("identifier")
         job_id = (ident.get("value") if isinstance(ident, dict) else ident) or link
         out.append(Found(
-            "page", urllib.parse.urlsplit(url).netloc, str(job_id), company or (org.get("name") if isinstance(org, dict) else "") or "",
+            source, board, str(job_id), company or (org.get("name") if isinstance(org, dict) else "") or "",
             " ".join(html.unescape(str(obj.get("title") or "")).split()), link, tuple(x.strip() for x in locations if x.strip()),
             remote, iso_day(obj.get("datePosted")), html_to_text(html.unescape(str(obj.get("description") or ""))),
-            str(obj.get("employmentType") or ""),
+            str(obj.get("employmentType") or ""), iso_day(obj.get("validThrough")),
         ))
     return out
+
+
+# --- JazzHR ---------------------------------------------------------------------
+
+def jazzhr(fetcher: Fetcher, board: str, company: str = "", want: Callable[[str], bool] | None = None) -> list[Found]:
+    """The openings of `https://<board>.applytojob.com/apply` (a plain page that lists every open post). The page of a
+    post is read only when `want(title)` is true; it carries schema.org `JobPosting` data (text, date, validThrough).
+    A post page that answers 404 or 410 is reported as closed."""
+    host = f"{urllib.parse.quote(board)}.applytojob.com"
+    _, listing = fetcher.get(f"https://{host}/apply")
+    out = []
+    links = re.finditer(r'<a href="(https://' + re.escape(host) + r'/apply/([A-Za-z0-9]{6,})/[^"]*)"[^>]*>(.*?)</a>(.*?)(?=<a href="https://'
+                        + re.escape(host) + r'/apply/[A-Za-z0-9]{6,}/|$)', listing, re.S)
+    seen = set()
+    for m in links:
+        link, job_id, title = m.group(1), m.group(2), " ".join(html.unescape(re.sub(r"<[^>]+>", " ", m.group(3))).split())
+        if job_id in seen or not title:
+            continue
+        seen.add(job_id)
+        place = re.search(r"fa-map-marker[^>]*></i>\s*([^<]*)", m.group(4)[:600])
+        found = Found("jazzhr", board, job_id, company or board, title, link,
+                      (html.unescape(place.group(1)).strip(),) if place and place.group(1).strip() else ())
+        found.remote = _says_remote(found.locations)
+        if want is None or want(title):
+            try:
+                final, text = fetcher.get(link)
+                post = next(iter(_job_postings(text, final, "jazzhr", board, company)), None)
+                if post:
+                    found.text, found.posted, found.employment, found.expires = post.text, post.posted, post.employment, post.expires
+                    found.locations = post.locations or found.locations
+                    found.remote = found.remote or post.remote or _says_remote(found.locations)
+            except Gone as e:
+                found.closed = f"post page gone ({str(e).split(':')[0]})"
+        out.append(found)
+    return out
+
+
+# --- SmartRecruiters ---------------------------------------------------------------
+
+SMARTRECRUITERS_API = "https://api.smartrecruiters.com/v1/companies/{company}/postings"
+
+
+def smartrecruiters(fetcher: Fetcher, board: str, company: str = "", want: Callable[[str], bool] | None = None,
+                    max_pages: int = 10) -> tuple[list[Found], bool]:
+    """The public posting API of SmartRecruiters (`board` is the company identifier of its career site). The list gives
+    title, place and date; the text of a post is read only when `want(title)` is true. (found, read completely)."""
+    base = SMARTRECRUITERS_API.format(company=urllib.parse.quote(board))
+    items: list[dict] = []
+    total = 0
+    for n in range(max_pages):
+        data = fetcher.json(f"{base}?limit=100&offset={n * 100}") or {}
+        page_items = [x for x in data.get("content") or [] if isinstance(x, dict)]
+        total = int(data.get("totalFound") or 0) if n == 0 else total
+        items += page_items
+        if len(page_items) < 100 or len(items) >= total:
+            break
+    out = []
+    for job in items:
+        loc = job.get("location") or {}
+        place = loc.get("fullLocation") or ", ".join(str(x) for x in (loc.get("city"), loc.get("region"), loc.get("country")) if x)
+        remote = bool(loc.get("remote")) or _says_remote([place])
+        job_id = str(job.get("id") or "")
+        found = Found(
+            "smartrecruiters", board, job_id, company or (job.get("company") or {}).get("name") or board,
+            " ".join(str(job.get("name") or "").split()), f"https://jobs.smartrecruiters.com/{board}/{job_id}",
+            (place,) if place else (), remote, iso_day(job.get("releasedDate")), "",
+            str((job.get("typeOfEmployment") or {}).get("label") or ""),
+        )
+        if job_id and (want is None or want(found.title)):
+            try:
+                detail = fetcher.json(f"{base}/{urllib.parse.quote(job_id)}") or {}
+                sections = ((detail.get("jobAd") or {}).get("sections") or {})
+                found.text = "\n\n".join(
+                    f"{(sections.get(k) or {}).get('title') or ''}\n{html_to_text(html.unescape((sections.get(k) or {}).get('text') or ''))}".strip()
+                    for k in ("companyDescription", "jobDescription", "qualifications", "additionalInformation")
+                    if isinstance(sections.get(k), dict)).strip()
+                found.url = detail.get("postingUrl") or found.url
+                if detail.get("active") is False:
+                    found.closed = "SmartRecruiters marks the post inactive"
+            except Gone:
+                found.closed = "SmartRecruiters posting API: 404"
+        out.append(found)
+    return out, len(items) >= total
+
+
+# --- Workday --------------------------------------------------------------------------
+
+WORKDAY_PAGE = 20  # the most the career-site JSON gives per request
+WORKDAY_MAX_PAGES = 5  # per search: at most 100 posts, to keep the request count low (an unofficial endpoint)
+WORKDAY_MAX_DETAILS = 40
+
+
+def workday_site(url: str) -> tuple[str, str, str]:
+    """(host, tenant, site) of a Workday career-site link such as https://acme.wd5.myworkdayjobs.com/en-US/AcmeCareers."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not host.endswith(".myworkdayjobs.com"):
+        raise ValueError(f"not a Workday career-site link (https://<tenant>.wdN.myworkdayjobs.com/<site>): {url}")
+    segments = [s for s in parts.path.split("/") if s and not re.fullmatch(r"[a-z]{2}-[A-Z]{2}", s)]
+    if not segments:
+        raise ValueError(f"the Workday link names no career site: {url}")
+    return host, host.split(".")[0], segments[0]
+
+
+def _posted_ago(text: str, today: date) -> str:
+    """"Posted Today", "Posted Yesterday", "Posted 3 Days Ago" -> YYYY-MM-DD; "30+ Days Ago" or unreadable -> ""."""
+    t = (text or "").lower()
+    if "today" in t:
+        return today.isoformat()
+    if "yesterday" in t:
+        return (today - timedelta(days=1)).isoformat()
+    m = re.search(r"(\d+)\s+days?\s+ago", t)
+    return (today - timedelta(days=int(m.group(1)))).isoformat() if m and "+" not in t else ""
+
+
+def workday(fetcher: Fetcher, url: str, company: str = "", search: Iterable[str] = (), want: Callable[[str], bool] | None = None,
+            today: date | None = None) -> tuple[list[Found], bool]:
+    """The posts of one Workday career site, from the JSON its own pages read (`/wday/cxs/<tenant>/<site>/jobs`).
+    With `search` terms, one search per term (not a complete list); without, the whole site up to the page limit.
+    The text of a post is read only when `want(title)` is true (at most WORKDAY_MAX_DETAILS per site); a post that
+    can no longer be applied to is reported as closed. (found, read completely)."""
+    host, tenant, site = workday_site(url)
+    today = today or date.today()
+    api = f"https://{host}/wday/cxs/{urllib.parse.quote(tenant)}/{urllib.parse.quote(site)}"
+    complete = not search
+    listed: dict[str, dict] = {}
+    for term in list(search) or [""]:
+        total = 0
+        for n in range(WORKDAY_MAX_PAGES):
+            data = fetcher.json(f"{api}/jobs", {"appliedFacets": {}, "limit": WORKDAY_PAGE, "offset": n * WORKDAY_PAGE,
+                                                 "searchText": term}) or {}
+            posts = [p for p in data.get("jobPostings") or [] if isinstance(p, dict) and p.get("externalPath")]
+            total = int(data.get("total") or 0) if n == 0 else total
+            for p in posts:
+                listed.setdefault(p["externalPath"], p)
+            if len(posts) < WORKDAY_PAGE or (n + 1) * WORKDAY_PAGE >= total:
+                break
+        else:
+            complete = False
+    out = []
+    details = 0
+    for path, p in listed.items():
+        bullets = [str(b) for b in p.get("bulletFields") or []]
+        job_id = (bullets[0] if bullets else "") or path.rsplit("_", 1)[-1]
+        place = str(p.get("locationsText") or "")
+        found = Found("workday", f"{host}/{site}", job_id, company or tenant, " ".join(str(p.get("title") or "").split()),
+                      f"https://{host}/{site}{path}", (place,) if place and not re.fullmatch(r"\d+ Locations", place) else (),
+                      _says_remote([place]), _posted_ago(str(p.get("postedOn") or ""), today))
+        if (want is None or want(found.title)) and details < WORKDAY_MAX_DETAILS:
+            details += 1
+            try:
+                info = (fetcher.json(f"{api}{path}") or {}).get("jobPostingInfo") or {}
+                places = [str(info.get("location") or "")] + [str(x) for x in info.get("additionalLocations") or []]
+                found.locations = tuple(x for x in places if x) or found.locations
+                found.remote = _says_remote(found.locations) or "remote" in str(info.get("remoteType") or "").lower()
+                found.text = html_to_text(html.unescape(str(info.get("jobDescription") or "")))
+                found.posted = iso_day(info.get("startDate")) or found.posted
+                found.employment = str(info.get("timeType") or "")
+                found.url = info.get("externalUrl") or found.url
+                found.expires = iso_day(info.get("endDate"))
+                if info.get("canApply") is False or info.get("posted") is False:
+                    found.closed = "Workday: the post no longer takes applications"
+            except Gone:
+                found.closed = "Workday job page: 404"
+        out.append(found)
+    return out, complete
 
 
 def _says_remote(locations: Iterable[str]) -> bool:
@@ -307,6 +489,10 @@ class Target:
     ashby: str = ""
     lever: str = ""
     lever_region: str = ""
+    jazzhr: str = ""  # <name> of <name>.applytojob.com
+    smartrecruiters: str = ""  # company identifier of the SmartRecruiters career site
+    workday: str = ""  # career-site link, https://<tenant>.wdN.myworkdayjobs.com/<site>
+    workday_search: tuple[str, ...] = ()  # search terms for a large Workday site ("" = the whole site, up to the limit)
     pages: tuple[str, ...] = ()
     growth: str = ""  # a startup / growth mark from a public source (e.g. "YC W24", "Series B 2026"), shown in the list
     sponsors: bool = False  # abroad: a post that says nothing about a visa is kept (the employer is known to sponsor)
@@ -323,27 +509,45 @@ class BoardResult:
     found: list[Found] = field(default_factory=list)
     error: str = ""
     refused: bool = False
+    complete: bool = True  # every open post of the board was read (a search or a page limit reads only part)
 
 
-def read_target(fetcher: Fetcher, target: Target) -> list[BoardResult]:
-    """Every board of one company. An error on one board does not stop the others."""
-    jobs: list[tuple[str, str, Callable[[], list[Found]]]] = []
+def read_target(fetcher: Fetcher, target: Target, want: Callable[[str], bool] | None = None) -> list[BoardResult]:
+    """Every board of one company. An error on one board does not stop the others. `want(title)` says whether the
+    page of a post is worth a request, for boards whose list carries no text (JazzHR, SmartRecruiters, Workday)."""
+    jobs: list[tuple[str, str, Callable[[], Any]]] = []
     if target.greenhouse:
         jobs.append(("greenhouse", target.greenhouse, lambda: greenhouse(fetcher, target.greenhouse, target.name)))
     if target.ashby:
         jobs.append(("ashby", target.ashby, lambda: ashby(fetcher, target.ashby, target.name)))
     if target.lever:
         jobs.append(("lever", target.lever, lambda: lever(fetcher, target.lever, target.name, target.lever_region)))
+    if target.jazzhr:
+        jobs.append(("jazzhr", target.jazzhr, lambda: jazzhr(fetcher, target.jazzhr, target.name, want)))
+    if target.smartrecruiters:
+        jobs.append(("smartrecruiters", target.smartrecruiters,
+                     lambda: smartrecruiters(fetcher, target.smartrecruiters, target.name, want)))
+    if target.workday:
+        board = target.workday
+        try:
+            host, _, site = workday_site(target.workday)
+            board = f"{host}/{site}"
+        except ValueError:
+            pass
+        jobs.append(("workday", board, lambda: workday(fetcher, target.workday, target.name, target.workday_search, want)))
     for url in target.pages:
         jobs.append(("page", urllib.parse.urlsplit(url).netloc, lambda url=url: page(fetcher, url, target.name)))
     results = []
     for source, board, run in jobs:
         result = BoardResult(target, source, board)
         try:
-            result.found = run()
+            found = run()
+            if isinstance(found, tuple):
+                found, result.complete = found
+            result.found = found
         except Refused as e:
             result.error, result.refused = str(e), True
-        except FetchError as e:
+        except (FetchError, ValueError) as e:
             result.error = str(e)
         results.append(result)
     return results

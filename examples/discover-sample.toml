@@ -34,9 +34,23 @@ name = "Demo Apps"
 lever = "demoapps"               # api.lever.co/v0/postings/<name>; add lever_region = "eu" for the EU host
 
 [[company]]
+name = "Sample Solar"
+jazzhr = "samplesolar"           # <name>.applytojob.com/apply (JazzHR)
+
+[[company]]
+name = "Example Retail Group"
+smartrecruiters = "ExampleRetail"  # company identifier of the SmartRecruiters career site (its API host's robots.txt is obeyed)
+
+[[company]]
+name = "Demo Bank"
+workday = "https://demobank.wd3.myworkdayjobs.com/DemoBankCareers"   # the career-site link (unofficial JSON: few, slow requests)
+workday_search = ["android", "ai engineer"]   # optional: one search per term for a large site (then the read is not complete)
+
+[[company]]
 name = "Placeholder Inc"
 pages = ["https://careers.placeholder.example/jobs"]   # a careers page with schema.org JobPosting data
 
 [sources]
 a16z = false                # true: mark companies whose page is on the a16z portfolio job board
+liveness = true             # check that each kept post is still open at its source before it is listed
 hn = false                  # true: experimental, the newest Hacker News "Who is hiring" thread (official Algolia API)

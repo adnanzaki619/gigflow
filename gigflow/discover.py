@@ -7,9 +7,11 @@ Steps:
 2. The rules of `filters.py`: excluded industries / employers (their boards are not read and their posts never
    reach the list), role, level, place and visa, clearance.
 3. Skip postings that the tracker or the database already hold (applied, withdrawn, rejected, any stage).
-4. The fit check (one model call per posting, at most `fit_limit` new ones per run; earlier results are reused),
+4. Liveness (`liveness.py`): a kept post that its source says is closed, or whose closing date has passed, or
+   whose own page answers that it is gone, is dropped as expired before the fit check and the list.
+5. The fit check (one model call per posting, at most `fit_limit` new ones per run; earlier results are reused),
    then rank: fit (high, medium, low, not checked), then posting date (newer first).
-5. Store every lead in the `leads` table; a lead that is gone from a board that was read completely is `closed`.
+6. Store every lead in the `leads` table; a lead that is gone from a board that was read completely is `closed`.
 
 No Review 1 package is prepared here: a lead becomes an application only through intake, on his pick.
 """
@@ -27,12 +29,13 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Callable, Iterable
 
-from . import filters, sources
+from . import filters, liveness, sources
 from .sources import Found, Target
 
 FILE_NAME = "discover.toml"
 FIT_ORDER = {"high": 0, "medium": 1, "low": 2, "": 3}
-FULL_BOARDS = ("greenhouse", "ashby", "lever")  # these APIs list every open post: a missing post is closed
+# These boards list every open post: a post missing from a board read completely is closed.
+FULL_BOARDS = ("greenhouse", "ashby", "lever", "jazzhr", "smartrecruiters", "workday")
 OPEN_LEAD = ("new", "kept")
 DONE_STAGES = ("applied", "interview", "offer", "rejected", "withdrawn", "closed")
 
@@ -51,6 +54,7 @@ class Config:
     a16z: bool = False  # mark companies of the a16z portfolio board ("startup / growth")
     hn: bool = False  # experimental: the newest Hacker News "Who is hiring" thread
     exclude: filters.Exclusions = field(default_factory=filters.Exclusions)
+    liveness: bool = True  # check that each kept post is still open at its source before it is listed
 
     def industries_of(self, company: str) -> tuple[str, ...]:
         """The industries of a company entry with this name (for posts from shared sources)."""
@@ -73,8 +77,9 @@ def _strings(value, where: str) -> tuple[str, ...]:
 
 
 def load_config(path: Path) -> Config:
-    """Companies (`[[company]]` with greenhouse / ashby / lever board names and `pages`), `[rules]`, `[sources]` and
-    `[exclude]` (excluded industries / employers: `companies`, `industries`, `name_words`)."""
+    """Companies (`[[company]]` with greenhouse / ashby / lever / jazzhr / smartrecruiters board names, a `workday`
+    career-site link with optional `workday_search` terms, and `pages`), `[rules]`, `[sources]` and `[exclude]`
+    (excluded industries / employers: `companies`, `industries`, `name_words`)."""
     try:
         with Path(path).open("rb") as f:
             data = tomllib.load(f)
@@ -91,12 +96,24 @@ def load_config(path: Path) -> Config:
             name=str(item["name"]).strip(), greenhouse=str(item.get("greenhouse", "")).strip(),
             ashby=str(item.get("ashby", "")).strip(), lever=str(item.get("lever", "")).strip(),
             lever_region=str(item.get("lever_region", "")).strip(), pages=tuple(str(p) for p in pages),
+            jazzhr=str(item.get("jazzhr", "")).strip(), smartrecruiters=str(item.get("smartrecruiters", "")).strip(),
+            workday=str(item.get("workday", "")).strip(),
+            workday_search=_strings(item.get("workday_search", []), f"{path}: workday_search of company {n}"),
             sponsors=bool(item.get("sponsors", False)), growth=str(item.get("growth", "")).strip(), max_applications=int(item.get("max_applications", 0)),
             window_days=int(item.get("window_days", 0)),
             industries=_strings(item.get("industry", []), f"{path}: industry of company {n}"),
         )
-        if not (target.greenhouse or target.ashby or target.lever or target.pages):
+        if not (target.greenhouse or target.ashby or target.lever or target.jazzhr or target.smartrecruiters
+                or target.workday or target.pages):
             raise DiscoverError(f"{path}: company {target.name} has no board and no page")
+        if target.workday:
+            try:
+                sources.workday_site(target.workday)
+            except ValueError as e:
+                raise DiscoverError(f"{path}: workday of {target.name}: {e}") from None
+        for name, value in (("jazzhr", target.jazzhr), ("smartrecruiters", target.smartrecruiters)):
+            if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
+                raise DiscoverError(f"{path}: {name} of {target.name} must be a board name, not a link: {value}")
         for url in target.pages:
             if urllib.parse.urlsplit(url).scheme != "https":
                 raise DiscoverError(f"{path}: page of {target.name} is not an https link: {url}")
@@ -122,7 +139,7 @@ def load_config(path: Path) -> Config:
         name_words=_strings(ex.get("name_words", []), f"{path}: exclude.name_words"),
     )
     return Config(targets, rules, int(raw.get("fit_limit", 15)), bool(extra.get("a16z", False)), bool(extra.get("hn", False)),
-                  exclude)
+                  exclude, bool(extra.get("liveness", True)))
 
 
 # --- what is already handled --------------------------------------------------------
@@ -370,6 +387,8 @@ class RunResult:
     notes: dict[str, str] = field(default_factory=dict)  # company -> limit note
     excluded_companies: list[str] = field(default_factory=list)  # company entries of excluded employers: boards not read
     excluded_listed: int = 0  # postings of older lists skipped by the re-check as excluded employers or industries
+    expired: int = 0  # kept postings dropped by the liveness check (closed at their source)
+    live_unchecked: int = 0  # kept postings whose liveness could not be checked (kept, with a blocker)
 
     @property
     def excluded(self) -> int:
@@ -421,7 +440,9 @@ def run(
         note = limit_note(target, known, today)
         if note:
             notes[target.name] = note
-        for board in (read_hn(fetcher) if target is HN_TARGET else sources.read_target(fetcher, target)):
+        boards_of_target = (read_hn(fetcher) if target is HN_TARGET
+                            else sources.read_target(fetcher, target, filters.worth_reading))
+        for board in boards_of_target:
             boards.append(board)
             keys = set()
             for found in board.found:
@@ -443,16 +464,18 @@ def run(
             with conn:
                 for lead in leads[-len(keys):] if keys else []:
                     save_lead(conn, lead, day)
-                if not board.error and board.source in FULL_BOARDS:
+                if not board.error and board.complete and board.source in FULL_BOARDS:
                     closed += close_missing(conn, board.source, board.board, keys, day)
 
+    expired, live_unchecked = check_liveness(conn, fetcher, config, leads, today) if config.liveness else (0, 0)
     collapse_repeats(leads)
     with conn:
         for lead in leads:
             if lead.verdict.reason == REPEAT:
                 conn.execute("UPDATE leads SET stage = 'dropped', reason = ? WHERE key = ?", (REPEAT, lead.found.key))
     # Earlier fit results are reused; new ones up to the limit, the likely best first.
-    result = RunResult(leads, boards, closed, notes=notes, excluded_companies=excluded_companies)
+    result = RunResult(leads, boards, closed, notes=notes, excluded_companies=excluded_companies, expired=expired,
+                       live_unchecked=live_unchecked)
     kept = [l for l in leads if l.kept]
     mark_reposts(conn, kept)
     for lead in kept:
@@ -480,6 +503,29 @@ def run(
                 conn.execute("UPDATE leads SET fit = ?, variant = ?, fit_reason = ? WHERE key = ?",
                              (lead.fit, lead.variant, lead.fit_reason, lead.found.key))
     return result
+
+
+def check_liveness(conn: sqlite3.Connection, fetcher: sources.Fetcher, config: Config, leads: list[Lead],
+                   today: date) -> tuple[int, int]:
+    """Every kept lead is checked once more at its source (`liveness.py`); a closed one becomes `closed` and leaves the
+    list. (expired, not checkable)."""
+    read_urls = {u for t in config.targets for u in t.pages}
+    cache: dict = {}
+    expired = unchecked = 0
+    for lead in leads:
+        if not lead.kept:
+            continue
+        alive, how = liveness.check(fetcher, lead.found, today, read_urls, cache)
+        if alive is None:
+            unchecked += 1
+            lead.blockers.append(f"still open? not checked ({how})")
+        elif not alive:
+            expired += 1
+            lead.verdict = filters.Verdict(False, liveness.EXPIRED, lead.verdict.kind)
+            with conn:
+                conn.execute("UPDATE leads SET stage = 'closed', reason = ?, closed_on = ? WHERE key = ?",
+                             (f"{liveness.EXPIRED}: {how}", today.isoformat(), lead.found.key))
+    return expired, unchecked
 
 
 def drop_company(conn: sqlite3.Connection, company: str, today: str) -> int:
@@ -530,7 +576,8 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
         f"# {title}, {today.isoformat()}",
         "",
         "Made by `gigflow discover`. Research only: no application, no account, no form, no message. Every row was "
-        "open on the employer's public job board on this day (still live); the age of a post does not lower its rank. Ranked by fit (high, medium, low, not checked), then "
+        "open on the employer's public job board on this day (still live: posts closed at their source or past their "
+        "closing date are dropped); the age of a post does not lower its rank. Ranked by fit (high, medium, low, not checked), then "
         "kind (AI-first and FDE before Android), then place. Pay is a flag, never a filter: "
         "\"pay below range\" means a stated base range whose top is under CAD 110,000 or USD 150,000. "
         "The fit and the reason come from the fit check (the model); the place, level "
@@ -550,6 +597,9 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
                      f"{len(result.excluded_companies)} companies not read{older}.")
     if result.closed:
         lines.append(f"- Leads of earlier runs that left their board (stage `closed`): {result.closed}.")
+    if result.expired or result.live_unchecked:
+        lines.append(f"- Liveness: {result.expired} kept postings dropped as closed at their source"
+                     + (f", {result.live_unchecked} could not be checked (marked in Blockers)" if result.live_unchecked else "") + ".")
     if result.fit_errors:
         lines.append(f"- Fit checks that failed: {len(result.fit_errors)} (listed at the end).")
     checked = [l for l in kept if l.fit]

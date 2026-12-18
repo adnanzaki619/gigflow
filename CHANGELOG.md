@@ -4,6 +4,16 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Discovery: more sources and a liveness check. New board keys in the discovery file: `jazzhr` (the plain listing
+  page of `<name>.applytojob.com` and the JSON-LD of each post page), `smartrecruiters` (the public posting API;
+  its robots.txt is obeyed like any other) and `workday` (a career-site link; the career site's own JSON, with
+  `workday_search` terms for a large site, a page limit and a 3-second pause per Workday host). The page of a post
+  is read only when its title is an engineering title worth reading. A board read only in part (a search or a page
+  limit) never closes leads. Liveness: before the fit check and the list, a kept post is dropped as expired when its
+  source says it is closed (Workday "can apply" false, SmartRecruiters inactive, a JazzHR page gone), its
+  `validThrough` day has passed, or its own page (for posts found on a careers listing page) is gone or says it is
+  closed; a check that cannot be made is marked in Blockers. `[sources] liveness = false` turns it off. `--recheck`
+  also asks Workday's job JSON for Workday links.
 - Renamed to GigFlow: distribution and package `gigflow` (was `job-agent` / `job_agent`), command `gigflow`, MCP
   server name `gigflow`, settings `GIGFLOW_DATA`, `GIGFLOW_SEARCH_ROOT`, `GIGFLOW_CONFIG` and `~/.gigflow.toml`,
   database `gigflow.sqlite3`. The old names keep working when the new ones are not set, and `job-agent` stays as an

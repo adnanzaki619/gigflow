@@ -5,6 +5,7 @@ Lists are CSV files (a `URL` column) or Markdown tables (a `[link](url)` cell). 
 - Greenhouse (a greenhouse.io link, or a `gh_jid` link on a company site whose board is in the discovery file):
   the job API answers 404 for a closed posting.
 - Lever: the posting API answers 404 for a closed posting.
+- Workday: the job JSON of the career site answers 404, or says the post no longer takes applications.
 - Any other site: the page is read normally (robots.txt obeyed). HTTP 404 or 410, or a page that says the post is
   no longer available, is closed. A refusal is reported as not checked.
 
@@ -127,6 +128,18 @@ def check(fetcher: Fetcher, item: Listed, greenhouse_boards: dict[str, str], cac
                     return OPEN, "Lever posting API answers"
                 except sources.Gone:
                     return CLOSED, "Lever posting API: 404"
+        if host.endswith(".myworkdayjobs.com") and "/job/" in parts.path:
+            try:
+                _, tenant, site = sources.workday_site(url)
+                job = parts.path[parts.path.index("/job/"):]
+                info = (fetcher.json(f"https://{host}/wday/cxs/{tenant}/{site}{job}") or {}).get("jobPostingInfo") or {}
+                if info.get("canApply") is False or info.get("posted") is False:
+                    return CLOSED, "Workday: the post no longer takes applications"
+                return OPEN, "Workday job page answers"
+            except sources.Gone:
+                return CLOSED, "Workday job page: 404"
+            except ValueError:
+                pass
         try:
             final, page = fetcher.get(url)
         except sources.Gone as e:

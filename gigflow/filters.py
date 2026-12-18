@@ -312,6 +312,12 @@ def role_kind(found: Found, rules: Rules) -> str:
     return ""
 
 
+def worth_reading(title: str) -> bool:
+    """Is the page of a post with this title worth a request? (Boards whose list has no text: an engineering title
+    that is not clearly off target; `role_kind` decides later, with the text.)"""
+    return bool(ENGINEERING.search(title or "")) and not NOT_ENGINEERING.search(title) and not OFF_TARGET.search(title)
+
+
 def title_place(title: str) -> str:
     """A place that a title names after a dash or in brackets ("Engineer - London", "Engineer (Remote, US)")."""
     parts = re.findall(r"\(([^)]*)\)|\s[-\u2013\u2014|]\s+(.*)$", title or "")

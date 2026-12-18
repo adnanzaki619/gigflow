@@ -17,7 +17,7 @@ an answer must trace back to that kit.
 
 | Step | Command | What happens |
 | --- | --- | --- |
-| Discover | `gigflow discover` | Reads the public job-board APIs of Greenhouse, Ashby and Lever (and careers pages with schema.org `JobPosting` data, and, experimental, the Hacker News "Who is hiring" thread) for the companies of a discovery file; keeps the posts that match the targets (role, level, place and visa, no clearance), skips what the tracker or database already holds, runs the fit check on the most likely ones (a limit per run, earlier results reused) and writes a ranked Markdown list (fit, then the kind priority of the file, then date). Excluded industries / employers of the file (by name, by the industry of a company entry, or by words in a company name) are never read or listed; the run summary counts them. Pay is read and flagged, never filtered; a "startup / growth" mark comes from the file or the a16z portfolio board. `--recheck <list>` checks older lists and marks closed posts. robots.txt and every refusal are respected. |
+| Discover | `gigflow discover` | Reads the public job-board APIs of Greenhouse, Ashby and Lever, JazzHR boards, the SmartRecruiters posting API and Workday career sites (and careers pages with schema.org `JobPosting` data, and, experimental, the Hacker News "Who is hiring" thread) for the companies of a discovery file; keeps the posts that match the targets (role, level, place and visa, no clearance), skips what the tracker or database already holds, runs the fit check on the most likely ones (a limit per run, earlier results reused) and writes a ranked Markdown list (fit, then the kind priority of the file, then date). Excluded industries / employers of the file (by name, by the industry of a company entry, or by words in a company name) are never read or listed; the run summary counts them. Pay is read and flagged, never filtered; a "startup / growth" mark comes from the file or the a16z portfolio board. Before a kept post is fit-checked or listed, a liveness check drops it if its source says it is closed, its closing date has passed, or its own page is gone. `--recheck <list>` checks older lists and marks closed posts. robots.txt and every refusal are respected. |
 | Intake | `gigflow intake <url>` | Saves the posting and makes a job folder and a database row. No model call. |
 | Fit | `gigflow fit <job>` | One model call: eligibility, best resume variant, fit, keyword table. |
 | Proposals | `gigflow propose <job>` | One model call proposes resume changes as exact old text, new text and source ids. Python then checks every change; no file is edited. |
@@ -52,7 +52,7 @@ Needs Python 3.12 or newer. The sample data is made up: no private data is neede
 ```powershell
 py -3 -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
-.venv\Scripts\python -m pytest -q                      # 517 tests, no network, no model
+.venv\Scripts\python -m pytest -q                      # 540 tests, no network, no model
 .venv\Scripts\gigflow doctor                           # config, sample profile, is `claude` on PATH
 .venv\Scripts\gigflow eval --dataset public --suite all --stub
 ```
@@ -119,8 +119,11 @@ has 44 entries):
 - **Embeddings gave no gain.** An optional local embedding ranker (`bge-small-en-v1.5` through
   `fastembed`, ONNX, no torch) is built in but off by default, because on my labelled jobs it
   did not beat BM25 + 3-gram. With a kit this small, lexical retrieval is enough.
-- **Discovery reads only open APIs and plain pages.** Greenhouse, Ashby and Lever boards, and pages with JSON-LD.
-  Workday, iCIMS, Amazon and Google careers sites are not searched (they need a browser or refuse scripted fetches);
+- **Discovery reads only open APIs and plain pages.** Greenhouse, Ashby, Lever and JazzHR boards, Workday career
+  sites, and pages with JSON-LD. Workday is read through the JSON its own career pages use (unofficial: at most 5
+  pages per search, 40 post pages per site, 3 seconds between requests); give `workday_search` terms for a large
+  site. The SmartRecruiters posting API is built in, but its host's robots.txt currently disallows all agents but
+  one, so it is reported as refused. iCIMS, Amazon and Google careers sites, LinkedIn and Indeed are not searched;
   the title and text rules are regular expressions, so a few posts slip through or are dropped wrongly, and the
   fit check is the real filter.
 - **The form filler knows two boards.** Greenhouse and Ashby public forms. iCIMS (sign-in) and Workday are not
@@ -136,7 +139,7 @@ has 44 entries):
 gigflow/          the package (cli, sources, filters, discover, recheck, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
 examples/         sample profile, sample discovery file and the made-up eval set
 hooks/            git hooks of the privacy guard
-tests/            517 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
+tests/            540 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
 .github/          CI: tests on Python 3.12 and 3.13, then the public eval suites
 ```
 
