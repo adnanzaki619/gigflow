@@ -322,6 +322,37 @@ def test_parse_ready_and_not_ready():
 
 # --- prepare --------------------------------------------------------------------------------------
 
+def test_keyword_review_survives_empty_gap_summary_and_rejects_unconfirmed_edits(conn, root, ps):
+    fit = json.loads(FIT_REPLY)
+    fit["keywords"] += [
+        {"item": "Kotlin", "priority": "required", "class": "A", "where": "Skills"},
+        {"item": "GraphQL", "priority": "preferred", "class": "D", "where": "No evidence"},
+        {"item": "gRPC", "priority": "required", "class": "D", "where": "No evidence"},
+    ]
+    fit["gaps"] = []
+    edits = json.dumps({"changes": [change(), dict(SKILLS, new=NEW_SKILLS + ", GraphQL")], "gaps": []})
+    result, _ = prepare(conn, root, ps, json.dumps(fit), edits, draft_reply())
+    assert [k["item"] for k in result.data["keywords"]] == [
+        "gRPC", "Kotlin", "GraphQL", "TypeScript", "Set engineering standards"]
+    assert len(result.data["changes"]) == 1
+    assert "needs confirmation" in str(result.data["rejected"])
+    text = result.review_md.read_text(encoding="utf-8")
+    assert text.index("Required") < text.index("Preferred") < text.index("## Changes")
+    assert "Needs confirmation" in text and "GraphQL" in text
+    assert json.loads(jobfile(root, "review1.json").read_text())["keywords"] == result.data["keywords"]
+
+
+def test_no_edits_still_reviews_every_keyword(conn, root, ps):
+    fit = json.loads(FIT_REPLY)
+    fit["keywords"] = [{"item": "GraphQL | REST", "class": "D", "priority": "preferred", "where": "Ask"}]
+    result, brain = prepare(conn, root, ps, json.dumps(fit), draft_reply())
+    assert len(brain.prompts) == 2
+    assert result.data["changes"] == [] and result.data["approved"] is False
+    assert result.data["keywords"][0]["item"] == "GraphQL | REST"
+    assert result.data["keywords"][0]["priority"] == "preferred"
+    assert "Needs confirmation" in jobfile(root, "notes.md").read_text(encoding="utf-8")
+
+
 def test_prepare_makes_the_package(conn, root, ps):
     result, brain = prepare(conn, root, ps)
     assert len(brain.prompts) == 3

@@ -228,13 +228,15 @@ def test_parse_analysis_hand_written_forms():
     assert len(a.others) == 2
 
 
-def test_parse_analysis_needs_a_section_a_variant_and_targets():
+def test_parse_analysis_needs_a_section_a_variant_and_keywords():
     with pytest.raises(propose.ProposeError, match="run `gigflow fit`"):
         propose.parse_analysis("# Notes\n")
     with pytest.raises(propose.ProposeError, match="No variant"):
         propose.parse_analysis("## Analysis\n\nnothing\n")
-    with pytest.raises(propose.ProposeError, match="class B or C"):
-        propose.parse_analysis("## Analysis\n\nVariant: ai.\n\n| Item | Class | Where |\n| - | - | - |\n| x | A | y |\n")
+    with pytest.raises(propose.ProposeError, match="No keyword rows"):
+        propose.parse_analysis("## Analysis\n\nVariant: ai.\n")
+    a = propose.parse_analysis("## Analysis\n\nVariant: ai.\n\n| Item | Class | Where |\n| - | - | - |\n| x | A | y |\n")
+    assert not a.targets and a.coverage[0]["priority"] == "unspecified"
 
 
 def test_kit_source_ids():
@@ -388,7 +390,7 @@ def test_propose_writes_notes_json_tracker_and_database(conn, root):
     assert notes.count("## Stage 1: proposal\n") == 1
     assert f'   - Now: "{OLD_POINT}"' in notes and f'   - New: "{NEW_POINT}"' in notes and "Sources: R14" in notes
     assert "Rejected by the checks" in notes and "Question: Did you?" in notes
-    assert "Gaps that the resume cannot close: Payments domain." in notes
+    assert "Other concerns from the proposal: Payments domain." in notes
     # the Analysis and the older hand-written section stay
     assert "| Conduct code reviews | C | R13 |" in notes and "## Stage 1: proposal that he got\n\nold history, keep me" in notes
     assert notes.index("## Analysis") < notes.index("## Stage 1: proposal\n") < notes.index("proposal that he got")

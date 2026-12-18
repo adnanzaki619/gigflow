@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import rag
 from .brain import Brain
+from .keywords import PRIORITIES, Keyword
 from .db import add_event
 from .intake import NEXT_PROPOSAL, NEXT_TEXT, PLACEHOLDER, TODO_TEXT, VARIANTS, variant_choice
 from .tracker import HEADER
@@ -66,6 +67,7 @@ Do the analysis of <rules> for this post and reply with one JSON object and noth
   "fit": "high", "medium" or "low",
   "fit_reason": "one sentence with the main match and the main gap",
   "keywords": [{{"item": "item of the post", "class": "A", "B", "C" or "D",
+                 "priority": "required", "preferred" or "unspecified",
                  "where": "where the chosen resume has it, or the source of the fact, or the gap"}}],
   "gaps": ["each important gap, a few words"]
 }}
@@ -76,7 +78,10 @@ Requirements:
 - Decide the fit with the definitions of <rules>, and weigh the main daily work of the post too:
   "low" only if a required qualification is absent. If the required qualifications are met but a
   large part of the daily work is a gap, the fit is "medium", not "high" and not "low".
-- Cover the required and the preferred items; group close items; at most 20 rows.
+- Cover all required and preferred qualifications. Keep separate skills in separate rows.
+  Use "unspecified" only when the post does not state a priority. Include every unverified
+  item as D even if it is optional or absent from the short gaps summary. Do not assume
+  a missing fact means the candidate lacks experience. Use the posting's term as the item.
 - Keep each text short. No line breaks inside a text.
 """
 
@@ -104,7 +109,7 @@ class Report:
     variant_reason: str
     fit: str
     fit_reason: str
-    keywords: tuple[tuple[str, str, str], ...]  # item, class, where
+    keywords: tuple[Keyword, ...]
     gaps: tuple[str, ...]
 
 
@@ -192,7 +197,10 @@ def parse_report(reply: str) -> Report:
         item, cls, where = _line(row.get("item")), _line(row.get("class")).upper(), _line(row.get("where"))
         if not item or cls not in CLASSES or not where:
             raise ValueError('each keyword row needs "item", "class" (A, B, C or D) and "where"')
-        keywords.append((item, cls, where))
+        priority = _line(row.get("priority", "unspecified")).lower()
+        if priority not in PRIORITIES:
+            raise ValueError("keyword priority must be required, preferred or unspecified")
+        keywords.append(Keyword(item, cls, where, priority))
     gaps = data.get("gaps")
     if not isinstance(gaps, list) or not all(isinstance(g, str) for g in gaps):
         raise ValueError('"gaps" must be a list of texts')
@@ -239,9 +247,9 @@ def render_analysis(report: Report, when: datetime) -> str:
         "",
         "**Keywords.**",
         "",
-        "| Item of the post | Class | Where |",
-        "| --- | --- | --- |",
-        *(f"| {cell(item)} | {cls} | {cell(where)} |" for item, cls, where in report.keywords),
+        "| Item of the post | Priority | Class | Where |",
+        "| --- | --- | --- | --- |",
+        *(f"| {cell(r.item)} | {r.priority} | {r.cls} | {cell(r.where)} |" for r in report.keywords),
         "",
         "**Gaps.** " + ("; ".join(g.rstrip(".") for g in report.gaps) + "." if report.gaps else "None."),
     ]

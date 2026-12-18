@@ -13,7 +13,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .. import review
+from .. import keywords, review
 from ..db import STAGES, add_event
 from ..fit import JOB_ID
 from ..intake import NEXT_TEXT
@@ -117,6 +117,8 @@ def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: P
     if row is None:
         raise DataError("The job is not in the database.")
     card = _load(folder / "review1.json")
+    if card:
+        card["keywords"] = keywords.for_package(card, folder)
     card["live_stage"] = row["stage"]
     card["pdf_approved_on"] = row["pdf_approved_on"]
     card["skipped"] = row["stage"] == SKIP_STAGE and row["result"] == SKIP_RESULT

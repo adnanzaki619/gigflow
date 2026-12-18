@@ -105,6 +105,33 @@
   </dl>
 </section>
 
+<section class="panel" id="keywords">
+  <h2>Keyword coverage</h2>
+  {% if c.keywords %}
+  <p class="muted">Compared with the base resume, before the proposed edits.</p>
+  {% if c.keywords | selectattr('class', 'equalto', 'D') | list %}
+  <p class="flash info"><strong>Anything missing?</strong> If you’ve worked with an unconfirmed skill, share an example with your agent before approving changes.</p>
+  {% else %}
+  <p>No keywords marked for confirmation.</p>
+  {% endif %}
+  {% for priority in ['required', 'preferred', 'unspecified'] %}
+    {% set rows = c.keywords | selectattr('priority', 'equalto', priority) | list %}
+    {% if rows %}
+    <h3>{{ priority | capitalize }}</h3>
+    <ul class="coverage">
+      {% for row in rows %}
+      <li><strong>{{ row.item }}</strong>
+        <span class="pill {{ 'fit-medium' if row['class'] == 'D' else 'fit-high' if row['class'] == 'A' else 'review' }}">{{ row.status }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  {% endfor %}
+  {% else %}
+  <p>Keyword coverage unavailable. Refresh the fit analysis before approval.</p>
+  {% endif %}
+</section>
+
 <section class="panel" id="preview">
   <h2>Resume preview</h2>
   {% if not c.build %}

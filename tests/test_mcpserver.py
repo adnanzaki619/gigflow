@@ -33,6 +33,8 @@ def world(tmp_path, monkeypatch):
                    variant_reason="Android work.", gaps=["GraphQL."], question="", needs_person=[],
                    build={"ready": True, "pages": 1, "free_pt": 12, "checks_pass": 27, "checks_fail": 0,
                           "pdf": "C:/private/preview.pdf"}, preview_pdf="C:/private/preview.pdf")
+    package["keywords"] = [{"item": "GraphQL", "priority": "preferred", "class": "D",
+                            "status": "Needs confirmation", "where": "withheld"}]
     package["answers"][0]["answer"] += " Write to alex@example.com or +1 555 010 0199."
     package["answers"][2]["answer"] = "alex@example.com"
     folder = root / "applications" / "jobs" / JOB
@@ -129,6 +131,8 @@ def test_list_jobs_and_get_job(store):
 
 def test_get_review_keeps_the_changes_and_their_sources(store):
     review = store.get_review(JOB)
+    assert review["keywords"] == [{"item": "GraphQL", "priority": "preferred", "class": "D",
+                                    "status": "Needs confirmation"}]
     assert review["fit"] == "high" and review["variant"] == "android" and review["gaps"] == ["GraphQL."]
     assert [c["n"] for c in review["changes"]] == [1, 2]
     assert review["changes"][0]["sources"] == ["R1", "PL1"] and "400+" in review["changes"][0]["new"]

@@ -209,6 +209,22 @@ def test_posting_link_that_is_not_http_is_not_a_link(world):
     assert "javascript:" not in html
 
 
+def test_card_shows_keywords_before_edits_and_approval(world):
+    rows = [{"item": "REST", "priority": "required", "class": "A", "status": "Already covered"},
+            {"item": "<bad>", "priority": "preferred", "class": "D", "status": "Needs confirmation"}]
+    wjson(world.folder / "review1.json", package(keywords=rows))
+    html = make_client(world)[0].get(f"/job/{JOB}").text
+    assert html.index("Keyword coverage") < html.index("Old summary text.") < html.index("Approve all")
+    assert html.index(">Required<") < html.index(">Preferred<")
+    assert "Needs confirmation" in html and "&lt;bad&gt;" in html and "<bad>" not in html
+
+
+def test_legacy_card_shows_unconfirmed_terms_from_notes(world):
+    (world.folder / "notes.md").write_text("## Analysis\n| Item | Class | Where |\n| Rust | D | private detail |\n")
+    html = make_client(world)[0].get(f"/job/{JOB}").text
+    assert "Unspecified" in html and "Rust" in html and "private detail" not in html
+
+
 def test_card_text_is_escaped(world):
     wjson(world.folder / "review1.json", package(company="<script>x</script>"))
     html = make_client(world)[0].get(f"/job/{JOB}").text

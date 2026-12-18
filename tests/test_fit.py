@@ -78,7 +78,7 @@ def test_fit_writes_notes_tracker_and_database(conn, root):
     assert len(brain.prompts) == 1
     notes = result.notes.read_text(encoding="utf-8")
     assert "**Fit.** High. Meets each required item." in notes
-    assert "| Kotlin \\| Compose | A | Skills |" in notes
+    assert "| Kotlin \\| Compose | unspecified | A | Skills |" in notes
     assert "**Gaps.** Payments domain." in notes
     assert "(placeholder)" not in notes and "## Stage 1\n\nkeep me" in notes
     row = tracker.read_rows(root / "applications" / "tracker.csv")[0]

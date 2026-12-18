@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from . import rag
+from . import keywords, rag
 from .brain import Brain
 from .db import add_event
 from .fit import (
@@ -184,6 +184,7 @@ class Analysis:
     variant: str
     targets: tuple[tuple[str, str, str], ...]  # item, class (B or C), where
     others: tuple[tuple[str, str, str], ...]  # the A and D rows
+    coverage: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -193,6 +194,7 @@ class ProposeResult:
     notes: Path
     json_path: Path
     messages: list[str] = field(default_factory=list)
+    coverage: list[dict[str, str]] = field(default_factory=list)
 
 
 # --- reading the inputs ---------------------------------------------------
@@ -210,25 +212,11 @@ def parse_analysis(notes_text: str, fallback_variant: str = "") -> Analysis:
     if variant not in VARIANTS:
         raise ProposeError("No variant (android, software or ai) in the Analysis of the notes.")
 
-    rows: list[tuple[str, str, str]] = []
-    class_col = None
-    for line in section.splitlines():
-        if not line.lstrip().startswith("|"):
-            continue
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-        if len(cells) < 3 or set("".join(cells)) <= set("-: "):
-            continue
-        if cells[0].lower().startswith("item"):
-            class_col = next((i for i, c in enumerate(cells) if c.lower() == "class"), None)
-            continue
-        col = 1 if class_col is None else class_col
-        cls = re.match(r"[ABCD]\b", cells[col].upper())
-        if cls:
-            rows.append((cells[0].replace("\\|", "|"), cls.group(0), cells[-1].replace("\\|", "|")))
-    targets = tuple(r for r in rows if r[1] in ("B", "C"))
-    if not targets:
-        raise ProposeError("The Analysis has no keyword row of class B or C: nothing to propose.")
-    return Analysis(variant, targets, tuple(r for r in rows if r[1] not in ("B", "C")))
+    rows = keywords.from_notes(section)
+    if not rows:
+        raise ProposeError("No keyword rows in Analysis. Run the fit check first.")
+    return Analysis(variant, tuple(r[:3] for r in rows if r.cls in ("B", "C")),
+                    tuple(r[:3] for r in rows if r.cls in ("A", "D")), keywords.coverage(rows))
 
 
 def strip_resume(text: str) -> str:
@@ -268,7 +256,11 @@ def build_prompt(
     past: list["PastChoice"] | None = None,
 ) -> str:
     kit = root / "applications"
-    row = lambda r: f"- [{r[1]}] {r[0]}: {r[2]}"
+    priorities = {(r["item"], r["class"]): r["priority"] for r in analysis.coverage}
+
+    def row(r):
+        priority = priorities.get(r[:2], "unspecified")
+        return f"- [{r[1]}] {r[0]}: {r[2]} ({priority})"
     return PROMPT.format(
         rules=_read(kit / "WRITING-RULES.md").strip(),
         step_rules=step_rules(_read(kit / "WORKFLOW.md")),
@@ -488,7 +480,7 @@ def _numbers(text: str) -> set[str]:
 
 def check_changes(
     proposal: Proposal, resume: str, sources: dict[str, Source], shown_ids: set[str] | None = None,
-    post: str | None = None,
+    post: str | None = None, unconfirmed: tuple[str, ...] = (),
 ) -> Proposal:
     """Reject or flag each change. A rejected change is not offered to the candidate.
 
@@ -516,6 +508,11 @@ def check_changes(
         used.add(change.now)
         if not change.keyword:
             problems.append("no keyword that it serves")
+        for term in unconfirmed:
+            pattern = rf"(?<!\w){re.escape(term)}(?!\w)"
+            if (change.keyword.casefold() == term.casefold() or
+                    (re.search(pattern, change.new, re.I) and not re.search(pattern, change.now, re.I))):
+                problems.append(f"needs confirmation before adding {term}")
         known = [i for i in ids if i in sources]
         unknown = [s for s, i in zip(change.sources, ids) if i not in sources]
         if not ids:
@@ -605,7 +602,7 @@ def ask_proposal(brain: Brain, prompt: str) -> Proposal:
 
 # --- writing the results -----------------------------------------------------
 
-def render_proposal(proposal: Proposal, variant: str, when: datetime) -> str:
+def render_proposal(proposal: Proposal, variant: str, when: datetime, coverage=None) -> str:
     accepted = proposal.accepted
     n = len(accepted)
     lines = [
@@ -615,6 +612,8 @@ def render_proposal(proposal: Proposal, variant: str, when: datetime) -> str:
         "",
         f"Variant `{variant}`. " + (f"I propose {n} change{'' if n == 1 else 's'}." if n else "No change is proposed."),
     ]
+    if coverage:
+        lines += ["", *keywords.render(coverage)]
     for number, c in enumerate(accepted, 1):
         lines += ["", f"{number}. {c.where}. Serves: {c.keyword}."]
         if c.kind == "move":
@@ -632,7 +631,7 @@ def render_proposal(proposal: Proposal, variant: str, when: datetime) -> str:
             lines.append(f"- {c.where or c.kind}: \"{shown[:90]}\": " + "; ".join(c.rejected) + ".")
     lines += [
         "",
-        "Gaps that the resume cannot close: "
+        "Other concerns from the proposal: "
         + ("; ".join(g.rstrip(".") for g in proposal.gaps) + "." if proposal.gaps else "none."),
     ]
     if proposal.question:
@@ -656,7 +655,7 @@ def _write_section(notes: Path, section: str) -> None:
     notes.write_bytes(text.replace("\n", newline).encode("utf-8"))
 
 
-def _json_record(proposal: Proposal, variant: str, when: datetime) -> str:
+def _json_record(proposal: Proposal, variant: str, when: datetime, coverage=None) -> str:
     def one(c: Change) -> dict:
         return {"kind": c.kind, "where": c.where, "now": c.now, "new": c.new, "position": c.position,
                 "keyword": c.keyword, "sources": list(c.sources), "why": c.why, "flags": list(c.flags),
@@ -664,6 +663,7 @@ def _json_record(proposal: Proposal, variant: str, when: datetime) -> str:
 
     return json.dumps({
         "made_on": f"{when:%Y-%m-%d %H:%M}", "variant": variant, "approved": False,
+        "keywords": coverage or [],
         "changes": [one(c) for c in proposal.accepted], "rejected": [one(c) for c in proposal.rejected],
         "gaps": list(proposal.gaps), "question": proposal.question,
     }, indent=2, ensure_ascii=True) + "\n"
@@ -727,20 +727,25 @@ def run_propose(
     sources = kit_sources(_read(kit / "POINT-LIBRARY.md"), _read(kit / "FACT-BANK.md"))
 
     retrieved = None
-    if retriever:
+    if retriever and analysis.targets:
         # One query: the post, with the items of the analysis that need a change (they name what to look for).
         query = posting + "\n" + "\n".join(t[0] for t in analysis.targets)
         retrieved = retriever.retrieve([(query, PROPOSE_K)], k_total=PROPOSE_K)
     targets_text = "\n".join(" ".join(t) for t in analysis.targets)
-    past = rank_past(past_choices(jobs, app_id, tracker_csv), posting + "\n" + targets_text)
-    prompt = build_prompt(root, posting, analysis, resume, retrieved, past)
-    proposal = check_changes(ask_proposal(brain, prompt), resume, sources,
-                             shown_ids={norm_id(i) for i in retrieved.ids} if retrieved else None,
-                             post=posting + "\n" + targets_text)
+    if analysis.targets:
+        past = rank_past(past_choices(jobs, app_id, tracker_csv), posting + "\n" + targets_text)
+        prompt = build_prompt(root, posting, analysis, resume, retrieved, past)
+        proposal = check_changes(ask_proposal(brain, prompt), resume, sources,
+                                 shown_ids={norm_id(i) for i in retrieved.ids} if retrieved else None,
+                                 post=posting + "\n" + targets_text,
+                                 unconfirmed=tuple(item for item, cls, _ in analysis.others if cls == "D"))
+    else:
+        # Even a perfect match or a gap-only analysis needs a review, without a rewriting call.
+        proposal = Proposal((), (), "")
 
-    _write_section(notes, render_proposal(proposal, analysis.variant, now))
+    _write_section(notes, render_proposal(proposal, analysis.variant, now, analysis.coverage))
     json_path = folder / "proposal.json"
-    json_path.write_bytes(_json_record(proposal, analysis.variant, now).encode("utf-8"))
+    json_path.write_bytes(_json_record(proposal, analysis.variant, now, analysis.coverage).encode("utf-8"))
     messages = ([retrieved.summary(retriever.whole_kit_size())] if retrieved and retriever else [])
     messages += _set_stage(tracker_csv, app_id)
     with conn:
@@ -751,4 +756,4 @@ def run_propose(
         )
         add_event(conn, app_id, "proposal",
                   f"{len(proposal.accepted)} changes, {len(proposal.rejected)} rejected by the checks")
-    return ProposeResult(proposal, analysis.variant, notes, json_path, messages)
+    return ProposeResult(proposal, analysis.variant, notes, json_path, messages, analysis.coverage)

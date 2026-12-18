@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import guard, rag
+from . import guard, keywords, rag
 from .config import ConfigError, Settings, load_settings
 from .fit import JOB_ID
 from .profile import ProfileError, contact_terms, load_profile
@@ -209,6 +209,9 @@ class Store:
         keep = ("job", "made_on", "approved", "stage", "link", "company", "title", "location", "eligible",
                 "eligibility_reason", "fit", "fit_reason", "variant", "variant_reason", "gaps", "question")
         out: dict[str, Any] = {k: d.get(k) for k in keep if k in d}
+        fields = ("item", "priority", "class", "status")
+        out["keywords"] = [{k: row[k] for k in fields if k in row}
+                           for row in keywords.for_package(d, path.parent) if isinstance(row, dict)]
         change = ("n", "kind", "where", "now", "new", "position", "keyword", "sources", "why", "flags")
         out["changes"] = [{k: c.get(k) for k in change if k in c} for c in d.get("changes", []) if isinstance(c, dict)]
         out["rejected"] = [{k: c.get(k) for k in (*change, "rejected") if k in c}
@@ -304,7 +307,7 @@ def build_server(store: Store):
     @server.tool(annotations=read_only)
     @guarded
     def get_review(job_id: str) -> dict[str, Any]:
-        """The Review 1 package of a job: fit and variant with reasons, the proposed resume changes (old text, new text, source ids, flags), the changes the checks rejected, gaps, and the drafted form answers with their source ids. Standing answers of the profile are withheld."""
+        """Review 1 includes base keyword coverage, edits, gaps and answers. Show all unconfirmed keywords by priority before seeking approval. Standing answers are withheld."""
         return store.get_review(job_id)
 
     return server

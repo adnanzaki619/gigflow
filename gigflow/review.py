@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import fit, formanswers, propose
+from . import fit, formanswers, keywords, propose
 from .brain import Brain
 from .build import BuildError, BuildResult, Runner, explain_overflow, line_counts, run_build, run_tool
 from .db import add_event
@@ -152,6 +152,7 @@ def parse_analysis_text(notes: str) -> dict[str, Any]:
             out["variant"], out["variant_reason"] = w.group(1).lower(), w.group(2).strip()
     if (g := line("Gaps")):
         out["gaps"] = g.group(1).strip()
+    out["keywords"] = keywords.coverage(keywords.from_notes(section))
     return out
 
 
@@ -190,8 +191,10 @@ def build_package(
         "fit": row_fit or analysis["fit"], "fit_reason": analysis["fit_reason"],
         "variant": (proposal or {}).get("variant") or row_variant or analysis["variant"],
         "variant_reason": analysis["variant_reason"],
+        "keywords": analysis.get("keywords") or (proposal or {}).get("keywords", []),
         "changes": changes, "rejected": (proposal or {}).get("rejected", []),
-        "gaps": (proposal or {}).get("gaps") or ([analysis["gaps"]] if analysis["gaps"] else []),
+        "gaps": list(dict.fromkeys(g for g in [analysis["gaps"], *(proposal or {}).get("gaps", [])]
+                                   if g and g.casefold().rstrip(".") != "none")),
         "question": (proposal or {}).get("question", ""),
         "answers": rows, "form_page": (answers or {}).get("form_page", ""),
         "form_todo": (answers or {}).get("todo", ""),
@@ -217,6 +220,8 @@ def render_review_md(d: dict[str, Any]) -> str:
     ]
     if d["eligible"] is False:
         out += ["The job is NOT ELIGIBLE: no changes and no form answers were made.", ""]
+    heading, *rows = keywords.render(d.get("keywords", []))
+    out += ["## " + heading, *rows, ""]
     out += ["## Preview of the resume", ""]
     if b is None:
         out += ["No preview was built.", ""]
@@ -250,7 +255,8 @@ def render_review_md(d: dict[str, Any]) -> str:
     if d["rejected"]:
         out += ["Rejected by the checks (not offered):", ""]
         out += [f"- {c.get('where') or c.get('kind')}: {'; '.join(c.get('rejected', []))}" for c in d["rejected"]] + [""]
-    out += ["## Gaps", "", "; ".join(g.rstrip(".") for g in d["gaps"]) + "." if d["gaps"] else "None.", ""]
+    if d["gaps"]:
+        out += ["## Gaps", "", *[f"- {g}" for g in d["gaps"]], ""]
     if d["question"]:
         out += [f"Question: {d['question']}", ""]
     out += ["## Form answers", ""]

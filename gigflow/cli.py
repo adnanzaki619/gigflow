@@ -9,7 +9,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import __version__, answers, db, embed, fit, formanswers, guard, intake, propose, rag, review, tracker
+from . import __version__, answers, db, embed, fit, formanswers, guard, intake, keywords, propose, rag, review, tracker
 from .brain import BrainError, ClaudeCodeBrain, find_claude_cli
 from .config import REPO_ROOT, ROOT_ENV_VAR, ConfigError, load_settings
 from .profile import ProfileError, load_profile
@@ -184,6 +184,7 @@ def cmd_fit(a: argparse.Namespace) -> int:
         print(f"NOT ELIGIBLE: {r.eligibility_reason}")
     print(f"{a.job_id}: fit {r.fit}, variant {r.variant}, eligible {'yes' if r.eligible else 'no'}")
     print(f"fit reason: {r.fit_reason}")
+    print(*keywords.render(keywords.coverage(r.keywords)), sep="\n")
     for gap in r.gaps:
         print(f"gap: {gap}")
     print(f"analysis: {result.notes}")
@@ -204,6 +205,7 @@ def cmd_propose(a: argparse.Namespace) -> int:
         print(f"propose: ERROR {e}")
         return 1
     p = result.proposal
+    print(*keywords.render(result.coverage), sep="\n")
     print(f"{a.job_id}: variant {result.variant}, {len(p.accepted)} changes, {len(p.rejected)} rejected by the checks")
     for number, c in enumerate(p.accepted, 1):
         print(f"{number}. {c.where}: {c.keyword} [{', '.join(c.sources)}]")
@@ -309,6 +311,7 @@ def _prepare(a: argparse.Namespace, by_hand: bool = False) -> int:
         print(f"prepare: ERROR {e}")
         return 1
     d, b = result.data, result.build
+    print(*keywords.render(d.get("keywords", [])), sep="\n")
     print(f"{job_id}: Review 1 package, stage {d['stage']}; steps: {'; '.join(result.steps)}")
     print(f"fit {d['fit'] or '?'}, variant {d['variant']}, {len(d['changes'])} changes, {len(d['answers'])} form fields, "
           f"{len(d['needs_person'])} need you")
