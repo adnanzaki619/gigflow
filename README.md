@@ -1,146 +1,170 @@
 # GigFlow
 
+**An LLM job-application assistant that checks every claim against your own records and never submits for you.**
+
+GigFlow finds open jobs on public applicant-tracking boards, retrieves the parts of your own fact bank that match a
+posting, and has Claude Code draft resume changes and form answers that must cite those facts. Python then checks
+every claim against the sources, shows a keyword coverage table, builds the resume and fills the application form,
+stopping before Submit. You approve each change and click Submit yourself.
+
 [![ci](https://github.com/adnanzaki619/gigflow/actions/workflows/ci.yml/badge.svg)](https://github.com/adnanzaki619/gigflow/actions/workflows/ci.yml)
+![python](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue)
+[![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A human-in-the-loop job application agent. It reads a posting, checks the fit, proposes
-changes to a resume, drafts form answers from texts you approved before, and shows you
-the result. **Nothing is submitted without a human click:** the agent never sends an
-application. It fills application forms, but it stops before every submit, password,
-CAPTCHA, consent box and file picker, and every change to a document is a proposal that
-you accept or reject first.
+<p>
+  <img src="docs/dashboard-queue.png" alt="Dashboard queue: five sample jobs, two waiting for review" width="49%">
+  <img src="docs/dashboard-changes.png" alt="Review card: two proposed resume changes with their source ids, one rejected by the checks" width="49%">
+</p>
 
-I built it for my own job search, so it is shaped by a real workflow: one person, a few
-resume variants, a private "kit" of true facts, and a rule that every claim in a resume or
-an answer must trace back to that kit.
+<sub>Screenshots of the dashboard (`gigflow serve`) on made-up data: the sample persona, kit and postings of
+`examples/`.</sub>
 
-## What it does
+## How it works
 
-| Step | Command | What happens |
-| --- | --- | --- |
-| Discover | `gigflow discover` | Reads the public job-board APIs of Greenhouse, Ashby and Lever, JazzHR boards, the SmartRecruiters posting API and Workday career sites (and careers pages with schema.org `JobPosting` data, and, experimental, the Hacker News "Who is hiring" thread) for the companies of a discovery file; keeps the posts that match the targets (role, level, place and visa, no clearance), skips what the tracker or database already holds, runs the fit check on the most likely ones (a limit per run, earlier results reused) and writes a ranked Markdown list (fit, then the kind priority of the file, then date). Excluded industries / employers of the file (by name, by the industry of a company entry, or by words in a company name) are never read or listed; the run summary counts them. Pay is read and flagged, never filtered; a "startup / growth" mark comes from the file or the a16z portfolio board. Before a kept post is fit-checked or listed, a liveness check drops it if its source says it is closed, its closing date has passed, or its own page is gone. `--recheck <list>` checks older lists and marks closed posts. robots.txt and every refusal are respected. |
-| Intake | `gigflow intake <url>` | Saves the posting and makes a job folder and a database row. No model call. |
-| Fit | `gigflow fit <job>` | One model call: eligibility, best resume variant, fit, keyword table. |
-| Proposals | `gigflow propose <job>` | One model call proposes resume changes as exact old text, new text and source ids. Python then checks every change; no file is edited. |
-| Answers | `gigflow answers <job>` | Fills form fields from standing answers, then from the answer bank, then drafts the rest. Every draft cites sources; salary, references and consent boxes go to a "needs your answer" list. |
-| Review | `gigflow prepare <job>` | Fit, proposals and answers, plus a preview build of the resume, in one Review 1 package. |
-| Approve | `gigflow approve <job>` | Applies only the changes you approved and builds the final PDF. Still no browser and no submit. |
-| Fill | `gigflow fill <job>` | After you approve the final page on the card: fills the Greenhouse or Ashby form in your Chrome and stops at the file picker, consent boxes, CAPTCHA, sign-in and Submit. You check the Review 2 card and click Submit yourself. `--dry-run` fills only standing answers, for a test. |
+```mermaid
+flowchart TB
+    subgraph find ["1 · Find"]
+        direction LR
+        A["<b>Discovery</b><br/>Greenhouse, Ashby, Lever,<br/>JazzHR, SmartRecruiters,<br/>Workday, JSON-LD pages"] --> B["<b>Filters + liveness</b><br/>role, level, place, visa;<br/>closed posts dropped"] --> C["<b>Fit check</b><br/>eligibility, resume variant,<br/>keyword table"]
+    end
+    subgraph draft ["2 · Draft and check"]
+        direction LR
+        D["<b>Retrieval</b><br/>BM25 + char 3-gram,<br/>reciprocal rank fusion"] --> E["<b>LLM draft</b><br/>claude -p, no tools:<br/>resume changes, answers"] --> F["<b>Grounding checks</b><br/>source ids, exact old text,<br/>numbers, page length"]
+    end
+    subgraph decide ["3 · You decide"]
+        direction LR
+        G{"<b>Approval</b><br/>dashboard card"} -->|approved| H["<b>Build + fill</b><br/>final PDF, form filled,<br/>stops before Submit"]
+        G -->|rejected| X["skipped"]
+    end
+    find --> draft --> decide
+```
 
-Around the pipeline:
+Each step is a command; `gigflow prepare <job>` runs fit, proposals, answers and a preview build in one go and
+writes a review package for the dashboard. The model only proposes. Python decides what reaches you, and you decide
+what reaches an employer.
 
-- **RAG over the kit.** The fact bank and point library are cut into entries that keep their
-  source ids; the entries that match a posting (or one form question) are retrieved with
-  BM25 plus a character 3-gram ranker, fused by reciprocal rank fusion. Pure Python, no
-  network. A change that cites an id that was not retrieved is rejected.
-- **Eval harness.** `gigflow eval` scores grounding, retrieval and the fit verdict against
-  labelled jobs. A public sample set runs in CI with thresholds.
-- **MCP server.** `gigflow mcp` serves five read-only tools (kit search, answer search,
-  job list, job, review package) on stdio. The database is opened read-only and contact data
-  is redacted by default.
-- **Dashboard.** `gigflow serve` is a small phone-friendly web app: the queue, the Review 1
-  card of each job, and approve / edit / skip; the Review 2 card shows the filled form. It never submits a form:
-  "I submitted it" only records what you did.
-- **Privacy guard.** Git hooks refuse a commit whose files or message contain the owner's
-  contact data or a term from a private blocklist, so the repository can stay public.
+## Design decisions
 
-The model calls go through the `claude -p` CLI, tool-less and isolated (`--strict-mcp-config`).
+- **Lexical retrieval, not embeddings.** The fact bank is small (tens of entries) and the words that matter are exact
+  terms: Kotlin, gRPC, Terraform. BM25 plus a character 3-gram ranker, fused with reciprocal rank fusion, is pure
+  Python, deterministic and needs no network. A local embedding ranker (`bge-small-en-v1.5`, ONNX, no torch) is
+  built in as an optional third ranker, but it is off by default: on my labelled jobs it did not raise recall.
+- **Retrieval limits what the model may cite.** Every kit entry keeps its source id. A proposed change that cites an
+  id that is not in the kit, or that was not among the retrieved entries, is rejected. So is a change whose old text
+  does not occur exactly once in the base resume, or that adds a line to a one-page resume. A number that is in no
+  cited source is flagged.
+- **It never submits.** An application is public, made in your name and cannot be taken back. The form filler drives
+  your own Chrome (Playwright) and stops before every submit button, password, CAPTCHA, consent box and file
+  picker. "I submitted it" on the dashboard only records what you did.
+- **The model has no tools.** Model calls go through `claude -p` with every built-in tool removed and MCP isolated
+  (`--tools "" --strict-mcp-config`). The model sees text and returns JSON; all reading and writing is done by
+  Python code that the tests cover.
+- **Evals run in CI.** `gigflow eval` scores grounding (planted faults must be caught), retrieval recall against
+  human labels, and the fit verdict. CI runs the public suites on every push with a stub model, so no secret and no
+  model call is needed, and the build fails when a threshold is missed. `--live` runs the real model locally.
+- **A read-only MCP server.** `gigflow mcp` gives Claude Code (or any MCP client) five tools to search the kit and
+  answer bank and read jobs and review packages. The database is opened with `mode=ro` and contact data is redacted
+  by default, so an agent can use the data but cannot change it.
+- **Private data stays out of the repository.** The kit, profile and database live in a separate folder. Git hooks
+  refuse a commit that contains the owner's contact data or a term from a private blocklist.
 
-## Run it with the sample profile
+## Quick start
 
-Needs Python 3.12 or newer. The sample data is made up: no private data is needed.
+Needs Python 3.12 or newer. Everything below uses made-up sample data; no model call and no private data.
 
 ```powershell
+git clone https://github.com/adnanzaki619/gigflow.git
+cd gigflow
 py -3 -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
-.venv\Scripts\python -m pytest -q                      # 540 tests, no network, no model
-.venv\Scripts\gigflow doctor                           # config, sample profile, is `claude` on PATH
+.venv\Scripts\python -m pytest -q                       # 540 tests, no network, no model
+.venv\Scripts\gigflow doctor                            # config, sample profile, is `claude` on PATH
 .venv\Scripts\gigflow eval --dataset public --suite all --stub
 ```
 
-To see the retrieval on the made-up kit, copy `examples/eval-sample/workspace` to a folder
-outside the repository and point the app at it:
+Retrieval on the sample kit: copy `examples/eval-sample/workspace` to a folder outside the repository, then
 
 ```powershell
-$env:GIGFLOW_DATA = "C:\temp\gigflow-data"            # any empty folder
-$env:GIGFLOW_SEARCH_ROOT = "C:\temp\sample-workspace" # the copy of examples/eval-sample/workspace
+$env:GIGFLOW_DATA = "C:\temp\gigflow-data"              # any empty folder
+$env:GIGFLOW_SEARCH_ROOT = "C:\temp\sample-workspace"   # the copy of examples/eval-sample/workspace
 .venv\Scripts\gigflow rag screen reader accessibility
 ```
 
-The full pipeline (`intake`, `prepare`, `approve`) needs the `claude` CLI and a job-search
-workspace with the PowerShell build tools I use; those tools are not in this repository.
+The full pipeline (`intake`, `prepare`, `approve`) needs the `claude` CLI and a workspace with the PowerShell resume
+build tools I use; those tools are not in this repository. The form filler needs `pip install -e ".[fill]"` and an
+installed Chrome.
 
-### Your own data
+**Your own data.** Set `GIGFLOW_DATA` (or `data_dir` in `~/.gigflow.toml`) to a private folder holding
+`gigflow.sqlite3`, `profile.yaml` (contact data and standing answers; see `examples/sample-profile.yaml`) and
+`blocklist.txt`. Then `gigflow install-hooks` installs the privacy guard.
 
-Private data never lives in the repository. Set `GIGFLOW_DATA` (or `data_dir` in
-`~/.gigflow.toml`) to a private folder holding `gigflow.sqlite3`, `profile.yaml`
-(contact data and standing answers; see `examples/sample-profile.yaml`) and `blocklist.txt`.
-Then `gigflow install-hooks` installs the privacy guard.
+## Features
 
-The project was called job-agent before. The old names still work when the new ones are
-not set: `JOB_AGENT_DATA`, `JOB_AGENT_SEARCH_ROOT`, `~/.job-agent.toml`, a `job-agent.sqlite3`
-database in the data folder, and the `job-agent` command as an alias of `gigflow`.
-
-## Eval table (public sample set)
-
-`examples/eval-sample` is a made-up kit, five made-up postings with labels and three saved
-packages, one with three faults planted on purpose. This is the output of
-`gigflow eval --dataset public --suite all --stub`, which CI runs on every push.
-
-**Grounding** (every change and answer must cite existing source ids; every number must
-appear in a cited source):
-
-| Metric | Value |
+| Command | What it does |
 | --- | --- |
-| Items checked | 5 |
-| Pass rate | 100% (5/5) |
-| Planted faults caught | 3/3 |
+| `gigflow discover` | Reads the public boards of the companies in a discovery file (Greenhouse, Ashby, Lever, JazzHR, SmartRecruiters, Workday, schema.org `JobPosting` pages; experimental: the Hacker News "Who is hiring" thread). Filters by role, level, place, visa and clearance; skips jobs already tracked and excluded employers; drops closed posts; fit-checks the most likely posts and writes a ranked Markdown list. Obeys robots.txt and never retries a refusal. `--recheck` marks closed posts in older lists. |
+| `gigflow intake <url>` | Saves the posting, a job folder and a database row. No model call. |
+| `gigflow fit <job>` | One model call: eligibility, best resume variant, fit, keyword table (required and preferred). |
+| `gigflow propose <job>` | One model call proposes resume changes as exact old text, new text and source ids; Python checks each one. No file is edited. |
+| `gigflow answers <job>` | Fills form fields from standing answers, then from the bank of approved answers, then drafts the rest with citations. Salary, references and consent go to a "needs you" list. Per-field length limits are enforced. |
+| `gigflow prepare <job>` | Fit, proposals, answers and a preview build in one review package. |
+| `gigflow serve` | Phone-friendly dashboard: the queue, keyword coverage, each change with its sources, the drafted answers, approve / edit / skip. Binds to this PC only; opening it to the home network requires a token. |
+| `gigflow approve <job>` | Applies only the approved changes and builds the final PDF. |
+| `gigflow fill <job>` | After you approve the final page: fills the Greenhouse or Ashby form in your Chrome and stops before Submit. A second review card shows what was filled and what is left to you. |
+| `gigflow eval` | Grounding, retrieval and verdict suites on the public sample set or a private labelled set. |
+| `gigflow mcp` | Read-only MCP server on stdio. |
+| `gigflow guard` | The privacy check the git hooks run. |
 
-**Retrieval** (recall of the 15 kit entries a human marked as relevant, in 4 jobs; the kit
-has 44 entries):
+<img src="docs/dashboard-keywords.png" alt="Keyword coverage: required and preferred keywords of a sample posting, each marked covered, supported, or needs confirmation" width="60%">
 
-| Setting | All labels | Kit in prompt |
-| --- | ---: | ---: |
-| whole kit (baseline) | 100% | 100% |
-| BM25, k=40 | 100% | 69% |
-| 3-gram, k=40 | 100% | 89% |
-| hybrid, k=10 | 87% | 24% |
-| hybrid, k=20 | 100% | 47% |
-| hybrid, k=40 | 100% | 88% |
+The keyword table on the review card compares the posting with the base resume before any edit, so a missing skill
+is raised before you approve changes.
 
-**Verdict** (stub brain with canned replies, five jobs): fit 80%, variant 80%, eligibility 100%.
+## Testing
 
-## Honest limits
+- **540 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
+  test runs only where Chrome and Playwright are installed.
+- **CI** (GitHub Actions, Windows, Python 3.12 and 3.13): the tests, then the public eval suites, which fail the
+  build when a threshold in `examples/eval-sample/eval.json` is missed.
 
-- **The labelled sets are small.** The public sample has 5 jobs and 15 retrieval labels; my
-  private set is also small. The numbers show that the pipeline works and catches planted
-  faults, not that it generalises. Treat them as regression checks.
-- **The verdict row above does not measure model quality.** With `--stub` the brain returns
-  canned replies, so it tests the scoring code. `--live` runs the real `claude` CLI instead.
-- **Embeddings gave no gain.** An optional local embedding ranker (`bge-small-en-v1.5` through
-  `fastembed`, ONNX, no torch) is built in but off by default, because on my labelled jobs it
-  did not beat BM25 + 3-gram. With a kit this small, lexical retrieval is enough.
-- **Discovery reads only open APIs and plain pages.** Greenhouse, Ashby, Lever and JazzHR boards, Workday career
-  sites, and pages with JSON-LD. Workday is read through the JSON its own career pages use (unofficial: at most 5
-  pages per search, 40 post pages per site, 3 seconds between requests); give `workday_search` terms for a large
-  site. The SmartRecruiters posting API is built in, but its host's robots.txt currently disallows all agents but
-  one, so it is reported as refused. iCIMS, Amazon and Google careers sites, LinkedIn and Indeed are not searched;
-  the title and text rules are regular expressions, so a few posts slip through or are dropped wrongly, and the
-  fit check is the real filter.
-- **The form filler knows two boards.** Greenhouse and Ashby public forms. iCIMS (sign-in) and Workday are not
-  filled; a widget it does not know is left to you and listed on the Review 2 card.
-- **Single user, single machine.** Windows and PowerShell are assumed by the build step; the
-  dashboard is for a home network, not the internet.
-- **Python checks catch unsupported claims, not every bad one.** A change with real source ids
-  can still read badly. That is why a human approves each one.
+`examples/eval-sample` is a made-up kit (44 entries), five made-up postings with labels, and three saved review
+packages, one with three faults planted on purpose. Output of `gigflow eval --dataset public --suite all --stub`:
+
+| Suite | Result |
+| --- | --- |
+| Grounding | 5 of 5 items pass; 3 of 3 planted faults caught |
+| Retrieval, hybrid k=20 | 100% recall of the 15 labelled entries with 47% of the kit in the prompt |
+| Retrieval, hybrid k=10 | 87% recall with 24% of the kit |
+| Verdict (stub model) | fit 80%, variant 80%, eligibility 100% (tests the scoring code, not the model) |
+
+## Limitations
+
+- **Small labelled sets.** The public sample has 5 jobs and 15 retrieval labels, and my private set is also small.
+  The numbers are regression checks, not evidence that the method generalises.
+- **Checks catch unsupported claims, not every bad one.** A change with valid sources can still read badly; that is
+  why a human approves each one.
+- **Discovery reads open APIs and plain pages only.** Workday is read through the JSON of its own career pages
+  (unofficial; page limits and a 3-second pause per host). SmartRecruiters' robots.txt currently refuses most agents,
+  so that source reports a refusal. iCIMS, LinkedIn and Indeed are not searched. Title rules are regular
+  expressions; the fit check is the real filter.
+- **The form filler knows two boards:** Greenhouse and Ashby. Other forms, and widgets it does not know, are left to
+  you.
+- **Single user, Windows.** The resume build calls PowerShell tools that are not in this repository, and the
+  dashboard is meant for a home network, not the internet.
 
 ## Layout
 
 ```
-gigflow/          the package (cli, sources, filters, discover, recheck, intake, fit, propose, formanswers, rag, review, mcpserver, web/, evals/)
-examples/         sample profile, sample discovery file and the made-up eval set
-hooks/            git hooks of the privacy guard
-tests/            540 tests, none on the network; the model is always stubbed (one browser test runs where Chrome and Playwright are)
-.github/          CI: tests on Python 3.12 and 3.13, then the public eval suites
+gigflow/     the package: cli, sources, discover, liveness, fit, rag, propose, formanswers, review, fill, mcpserver, web/, evals/
+examples/    sample profile, sample discovery file, the made-up eval set
+docs/        README images
+hooks/       git hooks of the privacy guard
+tests/       540 tests
 ```
 
-See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+The project was called job-agent before; the old command, settings and database names still work as aliases.
+See [CHANGELOG.md](CHANGELOG.md) for what changed.
+
+## License
+
+[MIT](LICENSE)
