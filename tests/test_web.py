@@ -162,8 +162,8 @@ def test_home_shows_what_needs_you_first(client):
     html = r.text
     assert '<div class="big">1</div>' in html and "job needs you" in html and "2 jobs in the queue" in html
     assert html.index("Example Co") < html.index("Sample Inc")  # the package waiting for review comes first
-    assert '<span class="step attention">Review 3 changes · 1 answer needs you</span>' in html
-    assert '<span class="step neutral">Preparing</span>' in html and '<span class="pill ok">High fit</span>' in html
+    assert '<span class="tag attention">Review 3 changes · 1 answer needs you</span>' in html
+    assert '<span class="tag neutral">Preparing</span>' in html and '<span class="tag ok">High fit</span>' in html
     assert ">Needs you <" in html and ">In progress <" in html and "Archived" not in html
     assert "review 1" not in html.lower() and "proposal sent" not in html and "no package yet" not in html
     assert '<h1 class="visually-hidden">Job queue</h1>' in html and 'href="/job/' + JOB + '"' in html
@@ -229,7 +229,7 @@ def test_card_shows_the_whole_package(client):
                  "Adds a line", "Move to position 1", "Dropped by the checks", "Not on your resume: Terraform",
                  "Did you measure start-up time?", "Jane Doe", 'title="profile:contact.full_name"',
                  "Confirm: check the number", "Needs you: a salary is required", "Needs you (4)",
-                 "Fits on 1 page · all 27 checks pass", "How this package was made", "R16", "WR8",
+                 'Fits on 1 page</span> <span class="meta">all 27 checks pass',"Before", "After", "How this package was made", "R16", "WR8",
                  "Point library", "Approved resume line", "Your profile: contact", "From your profile",
                  "Written by GigFlow", "Dropped an edit to Point 5: its source could not be found",
                  "Free space at the bottom: 27.8 pt"]:
@@ -464,7 +464,7 @@ def test_skip_is_refused_after_the_application_went_out(world, client):
 def test_skip_can_be_undone_from_the_flash_and_restored_later(world, client):
     client.post(f"/job/{JOB}/skip")
     html = client.get(f"/job/{JOB}").text
-    assert f'action="/job/{JOB}/restore" class="inline"><button class="link" type="submit">Undo</button>' in html
+    assert f'action="/job/{JOB}/restore" class="inline"><button class="btn ghost" type="submit">Undo</button>' in html
     assert "Restore to queue" in html
     assert "Undo</button>" not in client.get(f"/job/{JOB}").text  # the flash is shown once; Restore stays
     assert client.post(f"/job/{JOB}/restore").status_code == 303
@@ -540,7 +540,7 @@ def test_edit_answer_keeps_to_the_limit_of_the_field(world, client):
                 f["limit"] = 20
         (world.folder / name).write_text(json.dumps(doc), encoding="utf-8")
     html = client.get(f"/job/{JOB}").text
-    assert 'data-counter="3" aria-live="polite">23 / 20</span>' in html and 'class="counter over"' in html
+    assert 'data-counter="3" aria-live="polite">23 / 20</span>' in html and 'class="counter meta over"' in html
     client.post(f"/job/{JOB}/answer/3", data={"text": "x" * 21})
     assert "at most 20 characters for this field; your text has 21" in client.get(f"/job/{JOB}").text
     client.post(f"/job/{JOB}/answer/3", data={"text": "I built it."})
@@ -859,7 +859,7 @@ def test_job_waiting_for_posting_text_shows_the_stage_and_the_retry_command(worl
     conn.close()
     client = make_client(world)[0]
     home = client.get("/").text
-    assert '<span class="step attention">Paste the posting text</span>' in home
+    assert '<span class="tag attention">Paste the posting text</span>' in home
     assert f"gigflow retry {OTHER}" in home
     assert f"gigflow retry {JOB}" not in home
     card = client.get(f"/job/{OTHER}").text
@@ -941,21 +941,21 @@ def test_a_dry_run_review2_cannot_be_recorded(real_world):
     assert sql_stage(w) == "pdf approved"
 
 
-def test_style_colours_come_from_tokens_defined_for_both_themes():
+def test_style_colours_come_from_tokens_defined_once_for_both_themes():
     css = (Path(__file__).resolve().parent.parent / "gigflow" / "web" / "static" / "style.css").read_text(encoding="utf-8")
-    light, rest = css.split("@media (prefers-color-scheme: dark)", 1)
-    dark, rules = rest.split("* { box-sizing", 1)
-    defined_light = set(re.findall(r"--([\w-]+):", light))
-    defined_dark = set(re.findall(r"--([\w-]+):", dark))
+    root, rules = css.split(":root[data-theme=\"light\"]", 1)
+    tokens = dict(re.findall(r"--([\w-]+):\s*([^;]+);", root))
     used = set(re.findall(r"var\(--([\w-]+)\)", rules))
-    assert used <= defined_light, used - defined_light
-    colours = {u for u in used if not u.startswith("fs-")}
-    assert colours <= defined_dark, colours - defined_dark
-    for status in ("ok", "attention", "blocked", "neutral"):
-        assert {status, status + "-bg"} <= defined_light & defined_dark
-    hard = [c for c in re.findall(r"#[0-9a-fA-F]{3,6}\b", rules)]
-    assert hard == ["#fff"], hard  # only the white behind a picture of a resume page
-    assert re.search(r"(?m)^h3 \{", rules) and ".pill.warn" not in rules
+    local = set(re.findall(r"--([\w-]+):", rules))  # set by a component for its parts: --tone, --icon
+    assert local <= {"tone", "tone-bg", "icon"}, local
+    assert used <= set(tokens) | local, used - set(tokens) - local
+    for name in ("text-1", "text-2", "text-3", "bg", "raised", "inset", "line", "accent",
+                 "ok", "ok-bg", "attention", "attention-bg", "blocked", "blocked-bg", "info", "info-bg"):
+        assert tokens[name].startswith("light-dark("), name  # one definition carries both themes
+    assert ':root[data-theme="dark"] { color-scheme: dark; }' in css and "color-scheme: light dark" in root
+    hard = re.findall(r"#[0-9a-fA-F]{3,6}\b", rules.split("/* --- text roles")[1])
+    assert hard == [], hard  # no colour outside the tokens
+    assert re.search(r"(?m)^h3, \.eyebrow", rules) and ".pill" not in rules and ".flash" not in rules
 
 
 # --- error pages ------------------------------------------------------------------------------------
@@ -988,7 +988,7 @@ def test_pages_meet_the_phone_and_accessibility_basics(world):
     login = client.get("/login").text
     assert '<label for="token"' in login and 'id="token"' in login
     css = (Path(__file__).resolve().parent.parent / "gigflow" / "web" / "static" / "style.css").read_text(encoding="utf-8")
-    for rule in (".chip {", ".link {", ".text-link {", ".back {", "details > summary {"):
+    for rule in (".chip {", ".btn {", ".text-link {", ".back {", "details > summary {", ".brand {"):
         block = css[css.index(rule):css.index("}", css.index(rule))]
         assert "min-height: 44px" in block, rule
     assert ".job:focus-visible" in css and ".chip:focus-visible" in css

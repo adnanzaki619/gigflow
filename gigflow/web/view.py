@@ -155,7 +155,7 @@ def _first_int(value: Any) -> int | None:
 
 
 def build_summary(build: dict[str, Any] | None) -> dict[str, Any] | None:
-    """{"ready", "headline", "details"} for a build: "Fits on 1 page · all 27 checks pass"."""
+    """{"ready", "headline", "fits", "checks", "details"} for a build: "Fits on 1 page · all 27 checks pass"."""
     if not build:
         return None
     ready = bool(build.get("ready"))
@@ -167,7 +167,8 @@ def build_summary(build: dict[str, Any] | None) -> dict[str, Any] | None:
             if passed is not None else ""
         headline = " · ".join(x for x in (fits, checks) if x)
     else:
-        headline = "Does not fit yet"
+        fits, checks = "Does not fit yet", ""
+        headline = fits
     details = []
     if build.get("pages"):
         details.append(f"Pages: {build['pages']}")
@@ -177,7 +178,7 @@ def build_summary(build: dict[str, Any] | None) -> dict[str, Any] | None:
         details.append(f"Checks: {passed} pass, {failed} fail")
     if build.get("first_job_points") not in (None, ""):
         details.append(f"Points in the first job: {build['first_job_points']}")
-    return {"ready": ready, "headline": headline, "details": details}
+    return {"ready": ready, "headline": headline, "fits": fits, "checks": checks, "details": details}
 
 
 _REJECT_REASONS = (

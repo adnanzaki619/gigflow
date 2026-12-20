@@ -10,7 +10,7 @@
   <p>{{ command('gigflow discover') }}</p>
   <p>or add one post by its link:</p>
   <p>{{ command('gigflow intake <url>') }}</p>
-  <p class="muted">Then <code>gigflow prepare &lt;id&gt;</code> makes the package that you review here.</p>
+  <p class="meta">Then <code>gigflow prepare &lt;id&gt;</code> makes the package that you review here.</p>
 </section>
 {% else %}
 <section class="panel hero {{ 'attention' if needs_count else '' }}">
@@ -18,7 +18,7 @@
   <div>
     <strong>{% if needs_count == 0 %}Nothing needs you right now{% elif needs_count == 1 %}job needs you{% else %}jobs need you{% endif %}</strong>
     {% set active = total - archived %}
-    <div class="muted">{{ active }} job{{ '' if active == 1 else 's' }} in the queue{{ ', %d archived'|format(archived) if archived }}</div>
+    <div class="meta">{{ active }} job{{ '' if active == 1 else 's' }} in the queue{{ ', %d archived'|format(archived) if archived }}</div>
   </div>
 </section>
 
@@ -37,10 +37,10 @@
     <span class="job-top"><span class="who">{{ j.company or j.id }}</span>{% if j.age %}<span class="age" title="Last change {{ j.updated_at[:10] }}">{{ j.age }}</span>{% endif %}</span>
     <span class="what">{{ j.title }}</span>
     <span class="job-foot">
-      <span class="step {{ j.tone }}">{{ j.step }}</span>
-      {% if j.fit %}<span class="pill {{ j.fit_tone }}">{{ j.fit|capitalize }} fit</span>{% endif %}
+      <span class="tag {{ j.tone }}">{{ j.step }}</span>
+      {% if j.fit %}<span class="tag {{ j.fit_tone }}">{{ j.fit|capitalize }} fit</span>{% endif %}
     </span>
-    {% if j.needs_text %}<span class="hint">Paste the post into its posting.md, then run <code>{{ j.retry_command }}</code> on your computer.</span>{% endif %}
+    {% if j.needs_text %}<span class="hint meta">Paste the post into its posting.md, then run <code>{{ j.retry_command }}</code> on your computer.</span>{% endif %}
   </a>
 </li>
 {%- endmacro %}
@@ -48,7 +48,7 @@
 {% for g in groups %}
 {% if g.key == 'archived' and not show %}
 <details class="group" id="archived">
-  <summary><h2>{{ g.heading }} <span class="count">{{ g.jobs|length }}</span></h2></summary>
+  <summary>{{ g.heading }} <span class="count">{{ g.jobs|length }}</span></summary>
   <ul class="jobs">{% for j in g.jobs %}{{ row(j) }}{% endfor %}</ul>
 </details>
 {% else %}

@@ -3,30 +3,30 @@
 {% block title %}{{ c.company or 'Job' }}: {{ c.status.label }}{% endblock %}
 {% block top %}<a class="back" href="/">Queue</a>{% endblock %}
 {% macro sources(codes) -%}
-{% for s in codes|source_pills %}<span class="pill src" title="{{ s.codes }}">{{ s.label }}</span>{% endfor %}
+{% for s in codes|source_pills %}<span class="tag src" title="{{ s.codes }}">{{ s.label }}</span>{% endfor %}
 {%- endmacro %}
 {% block body %}
 {% if flash %}
-<div class="flash {{ flash.kind }}" role="status">
+<div class="callout {{ 'error' if flash.kind == 'error' else 'ok' }}" role="status">
   <strong>{{ flash.text }}</strong>
   {% for line in flash.lines %}{% if line %}<div>{{ line }}</div>{% endif %}{% endfor %}
   {% if flash.undo == 'restore' and c.skipped %}
-  <form method="post" action="/job/{{ app_id }}/restore" class="inline"><button class="link" type="submit">Undo</button></form>
+  <form method="post" action="/job/{{ app_id }}/restore" class="inline"><button class="btn ghost" type="submit">Undo</button></form>
   {% endif %}
 </div>
 {% endif %}
 
 {# --- the job ---------------------------------------------------------------------------------- #}
 <section class="panel head">
-  <p class="step {{ c.status.tone }}">{{ c.status.step }}</p>
+  <p class="status"><span class="tag {{ c.status.tone }}">{{ c.status.step }}</span></p>
   <h1>{{ c.company or app_id }}</h1>
   {% if c.title %}<div class="title">{{ c.title }}</div>{% endif %}
-  {% if c.location %}<div class="muted">{{ c.location }}</div>{% endif %}
-  {% if c.fit %}<p class="fit"><span class="pill {{ c.fit_tone }}">{{ c.fit|capitalize }} fit</span>{% if c.fit_reason %} {{ c.fit_reason }}{% endif %}</p>{% endif %}
+  {% if c.location %}<div class="meta">{{ c.location }}</div>{% endif %}
+  {% if c.fit %}<p class="fit"><span class="tag {{ c.fit_tone }}">{{ c.fit|capitalize }} fit</span>{% if c.fit_reason %} {{ c.fit_reason }}{% endif %}</p>{% endif %}
   {% if c.link %}<a class="btn" href="{{ c.link }}" target="_blank" rel="noopener noreferrer">Open the posting<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}
   {% if c.variant_reason or c.eligibility_reason %}
   <details class="more"><summary>About this match</summary>
-    <dl>
+    <dl class="kv">
       {% if c.variant %}<dt>Resume</dt><dd>{{ c.variant|capitalize }}{% if c.variant_reason %}: {{ c.variant_reason }}{% endif %}</dd>{% endif %}
       {% if c.eligibility_reason %}<dt>Eligibility</dt><dd>{{ 'Eligible. ' if c.eligible }}{{ c.eligibility_reason }}</dd>{% endif %}
     </dl>
@@ -35,12 +35,12 @@
 </section>
 
 {% if c.eligible is false %}
-<div class="flash error"><strong>Not eligible.</strong> {{ c.eligibility_reason }}</div>
+<div class="callout error"><strong>Not eligible.</strong> {{ c.eligibility_reason }}</div>
 {% endif %}
 
 {# --- the step of the stage ------------------------------------------------------------------- #}
 {% if c.needs_text %}
-<section class="panel need">
+<section class="callout warn block-level">
   <h2>Paste the posting text</h2>
   <p>The post could not be read. Paste its text into this job's <code>posting.md</code>, then run this on your computer:</p>
   <p>{{ command(c.retry_command) }}</p>
@@ -48,10 +48,10 @@
 {% endif %}
 
 {% if c.live_stage == 'pdf sent' %}
-<section class="panel need" id="final-page">
+<section class="panel" id="final-page">
   <h2>Check the final PDF</h2>
   {% if c.files.final_page %}
-  <p>The final PDF is built from the changes you approved. Look at the page: the PDF counts as approved only after you press the button.</p>
+  <p class="callout warn compact">The final PDF is built from the changes you approved. Look at the page: the PDF counts as approved only after you press the button.</p>
   <a href="/job/{{ app_id }}/f/final-page" aria-label="Open the picture of the final page at full size"><img class="page" src="/job/{{ app_id }}/f/final-page" alt="Picture of the final resume page" width="850"></a>
   {% if c.files.final_pdf %}<a class="btn" href="/job/{{ app_id }}/f/final-pdf">Open the final PDF</a>{% endif %}
   <form method="post" action="/job/{{ app_id }}/pdf-ok" class="stack">
@@ -86,22 +86,30 @@
   <h2>Next: fill the form</h2>
   <p>GigFlow fills the form in Chrome and stops before Submit; it never clicks Submit. Run this on your computer:</p>
   <p>{{ command('gigflow fill ' ~ app_id) }}</p>
-  <p class="muted">The filled form shows up here for you to check.</p>
+  <p class="meta">The filled form shows up here for you to check.</p>
 </section>
 {% endif %}
 
 {% if c.review2 %}{% set r = c.review2 %}
-<section class="panel {{ 'need' if not r.submitted else '' }}" id="review2">
-  <h2>Check the filled form{% if r.dry_run %} <span class="pill attention">practice run</span>{% endif %}{% if r.submitted %} <span class="pill ok">sent {{ r.submitted_on }}</span>{% endif %}</h2>
+<section class="panel" id="review2">
+  <h2>Check the filled form{% if r.dry_run %} <span class="tag attention">practice run</span>{% endif %}{% if r.submitted %} <span class="tag ok">sent {{ r.submitted_on }}</span>{% endif %}</h2>
   <p>Filled {{ r.made_on }} on the {{ r.board }} form: {{ r.counts.filled }} filled, {{ r.counts.mismatch }} differ, {{ r.counts.stopped }} left for you, {{ r.counts.left }} empty by decision. GigFlow never clicks Submit.</p>
   {% if r.url %}<p><a class="text-link" href="{{ r.url if r.url.startswith('https://') else '#' }}" target="_blank" rel="noopener noreferrer">Open the application form<span class="visually-hidden"> (opens in a new tab)</span></a></p>{% endif %}
   {% if r.files %}<h3>Attach yourself</h3><ul>{% for f in r.files %}<li>{{ f.label }}: <code>{{ f.why }}</code></li>{% endfor %}</ul>{% endif %}
   {% if r.consent %}<h3>Consent boxes (your Submit accepts them)</h3><ul>{% for x in r.consent %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
-  {% if r.needs %}<h3>Needs you on the form ({{ r.needs|length }})</h3><ul>{% for x in r.needs %}<li><strong>{{ x.label }}</strong>{% if x.why %}: {{ x.why }}{% endif %}</li>{% endfor %}</ul>{% endif %}
+  {% if r.needs %}<div class="callout warn"><strong>Needs you on the form ({{ r.needs|length }})</strong><ul>{% for x in r.needs %}<li><strong>{{ x.label }}</strong>{% if x.why %}: {{ x.why }}{% endif %}</li>{% endfor %}</ul></div>{% endif %}
+  {% set st = {'filled': ('ok', 'Filled'), 'mismatch': ('blocked', 'Differs'), 'stopped': ('attention', 'Left for you'), 'left': ('neutral', 'Empty by decision')} %}
   <details open><summary>Field by field ({{ r.fields|length }})</summary>
-    <table class="check"><thead><tr><th>Field</th><th>Decided</th><th>The page shows</th><th>Status</th></tr></thead><tbody>
-    {% for f in r.fields %}<tr class="st-{{ f.status }}"><td>{{ f.label }}{{ ' *' if f.required }}</td><td>{{ f.expected }}</td><td>{{ f.actual }}</td><td>{{ {'filled': 'Filled', 'mismatch': 'Differs', 'stopped': 'Left for you', 'left': 'Empty by decision'}.get(f.status, f.status) }}{% if f.why %}: {{ f.why }}{% endif %}</td></tr>{% endfor %}
-    </tbody></table>
+    <ul class="fields">
+    {% for f in r.fields %}{% set t = st.get(f.status, ('neutral', f.status)) %}
+      <li><div class="q">{{ f.label }}{% if f.required %} <span class="meta">required</span>{% endif %}</div>
+        <dl class="kv">
+          <dt>Decided</dt><dd>{{ f.expected or '' }}{% if not f.expected %}<span class="meta">nothing</span>{% endif %}</dd>
+          <dt>Page shows</dt><dd>{{ f.actual or '' }}{% if not f.actual %}<span class="meta">nothing</span>{% endif %}</dd>
+          <dt>Status</dt><dd><span class="tag {{ t[0] }}">{{ t[1] }}</span>{% if f.why %} <span class="meta">{{ f.why }}</span>{% endif %}</dd>
+        </dl></li>
+    {% endfor %}
+    </ul>
   </details>
   {% for n in r.shots %}<a href="/job/{{ app_id }}/r2/{{ n }}.png" aria-label="Open screenshot {{ n }} of the filled form at full size"><img class="page" src="/job/{{ app_id }}/r2/{{ n }}.png" alt="Screenshot {{ n }} of the filled form" width="850"></a>{% endfor %}
   <p>Final step on the form: <strong>{{ r.submit or 'Submit' }}</strong>, your click.</p>
@@ -145,21 +153,21 @@
 
 {# --- needs you ---------------------------------------------------------------------------------- #}
 {% if c.needs %}
-<section class="panel need" id="needs">
+<section class="callout warn block-level" id="needs">
   <h2>Needs you ({{ c.needs|length }})</h2>
   <ul class="needs">
   {% for x in c.needs %}
     <li>
       {% if x.kind == 'answer' %}
-      <div><strong>{{ x.title }}</strong><div class="muted">{{ x.text }}</div></div>
+      <div><strong>{{ x.title }}</strong><div class="meta">{{ x.text }}</div></div>
       <a class="btn small" href="#answer-{{ x.n }}">Write the answer<span class="visually-hidden">: {{ x.title }}</span></a>
       {% elif x.kind == 'keyword' %}
       <div><strong>{{ x.title }}</strong>
-        <div class="muted">{% if x.text %}{{ x.text }} {% endif %}The post asks for it and your kit does not show it yet. If you have done it, tell your agent with an example before you approve; if not, leave it.</div></div>
+        <div class="meta">{% if x.text %}{{ x.text }} {% endif %}The post asks for it and your kit does not show it yet. If you have done it, tell your agent with an example before you approve; if not, leave it.</div></div>
       {% elif x.kind == 'gap' %}
-      <div><strong>Not on your resume: {{ x.title }}</strong><div class="muted">The post asks for it; nothing in your kit backs it, so no change adds it.</div></div>
+      <div><strong>Not on your resume: {{ x.title }}</strong><div class="meta">The post asks for it; nothing in your kit backs it, so no change adds it.</div></div>
       {% else %}
-      <div><strong>Question for you</strong><div class="muted">{{ x.title }}</div></div>
+      <div><strong>Question for you</strong><div class="meta">{{ x.title }}</div></div>
       {% endif %}
     </li>
   {% endfor %}
@@ -174,7 +182,7 @@
 <details class="panel" id="keywords">
   <summary>Keyword coverage{% if c.keywords %} <span class="summary-note">{{ keyword_summary(c.keywords) }}</span>{% endif %}</summary>
   {% if c.keywords %}
-  <p class="muted">Compared with the base resume, before the proposed changes.</p>
+  <p class="meta">Compared with the base resume, before the proposed changes.</p>
   {% for priority in ['required', 'preferred', 'unspecified'] %}
     {% set rows = c.keywords | selectattr('priority', 'equalto', priority) | list %}
     {% if rows %}
@@ -182,7 +190,7 @@
     <ul class="coverage">
       {% for row in rows %}
       <li><strong>{{ row.item }}</strong>
-        <span class="pill {{ {'A': 'ok', 'B': 'ok', 'C': 'neutral', 'D': 'attention'}.get(row['class'], 'neutral') }}">{{ row.status }}</span>
+        <span class="tag {{ {'A': 'ok', 'B': 'ok', 'C': 'neutral', 'D': 'attention'}.get(row['class'], 'neutral') }}">{{ row.status }}</span>
       </li>
       {% endfor %}
     </ul>
@@ -196,9 +204,9 @@
 {# --- changes, then the page they make ------------------------------------------------------------ #}
 <section class="panel" id="changes">
   <h2>Changes ({{ c.changes|length }})</h2>
-  {% if not c.changes %}<p class="muted">No change is proposed.</p>{% endif %}
+  {% if not c.changes %}<p class="meta">No change is proposed.</p>{% endif %}
   {% if c.open and c.changes|length > 1 %}
-  <div class="tools"><button type="button" class="link" data-check="all">Tick all</button> <button type="button" class="link" data-check="none">Untick all</button></div>
+  <div class="tools"><button type="button" class="btn ghost" data-check="all">Tick all</button><button type="button" class="btn ghost" data-check="none">Untick all</button></div>
   {% endif %}
   {% for ch in c.changes %}
   <article class="change">
@@ -207,23 +215,23 @@
       <label class="tick"><input type="checkbox" name="change" value="{{ ch.n }}" form="approve" checked><span>Change {{ ch.n }}</span></label>
       {% else %}
       <strong>Change {{ ch.n }}</strong>
-      {% if c.approved_changes is not none %}<span class="pill {{ 'ok' if ch.n in c.approved_changes else 'neutral' }}">{{ 'applied' if ch.n in c.approved_changes else 'skipped' }}</span>{% endif %}
+      {% if c.approved_changes is not none %}<span class="tag {{ 'ok' if ch.n in c.approved_changes else 'neutral' }}">{{ 'applied' if ch.n in c.approved_changes else 'skipped' }}</span>{% endif %}
       {% endif %}
-      <span class="muted">{{ ch.where }}</span>
+      <span class="meta">{{ ch.where }}</span>
     </div>
     {% if ch.kind == 'move' %}
-      <div class="text now"><span class="label">Move to position {{ ch.position }}</span>{{ ch.now }}</div>
+      <div class="block before"><span class="eyebrow">Move to position {{ ch.position }}</span>{{ ch.now }}</div>
     {% else %}
-      <div class="text now"><span class="label">Now</span>{{ ch.now }}</div>
-      <div class="text new"><span class="label">New</span>{{ ch.new }}</div>
+      <div class="block before"><span class="eyebrow">Before</span>{{ ch.now }}</div>
+      <div class="block after"><span class="eyebrow">After</span>{{ ch.new }}</div>
     {% endif %}
-    {% if ch.keyword %}<div class="line"><span class="label">Serves</span> {{ ch.keyword }}</div>{% endif %}
-    {% if ch.why %}<div class="line"><span class="label">Why</span> {{ ch.why }}</div>{% endif %}
-    <div class="line"><span class="label">Sources</span>
-      {% if ch.sources %}{{ sources(ch.sources) }}{% else %}<span class="pill blocked">none</span>{% endif %}
-    </div>
-    {% for f in ch.flags %}<div class="flag">Check: {{ f }}</div>{% endfor %}
-    {% if ch.adds_line %}<div class="flag">Adds a line: with this change the page is too long.</div>{% endif %}
+    <dl class="kv">
+      {% if ch.keyword %}<dt>Serves</dt><dd>{{ ch.keyword }}</dd>{% endif %}
+      {% if ch.why %}<dt>Why</dt><dd>{{ ch.why }}</dd>{% endif %}
+      <dt>Sources</dt><dd class="tags">{% if ch.sources %}{{ sources(ch.sources) }}{% else %}<span class="tag blocked">none</span>{% endif %}</dd>
+    </dl>
+    {% for f in ch.flags %}<div class="callout warn compact">Check: {{ f }}</div>{% endfor %}
+    {% if ch.adds_line %}<div class="callout warn compact">Adds a line: with this change the page is too long.</div>{% endif %}
   </article>
   {% endfor %}
   {% if c.rejected %}
@@ -237,13 +245,13 @@
   <h2>Page preview</h2>
   {% set b = build_summary(c.build) %}
   {% if not b %}
-    <p class="muted">No preview was built.</p>
+    <p class="meta">No preview was built.</p>
   {% else %}
-    <p class="{{ 'ok-text' if b.ready else 'err-text' }}"><strong>{{ b.headline }}</strong></p>
+    <p><span class="tag {{ 'ok' if b.ready else 'blocked' }}">{{ b.fits }}</span>{% if b.checks %} <span class="meta">{{ b.checks }}</span>{% endif %}</p>
     {% if not b.ready %}
     <ul>{% for p in c.build.problems %}<li>{{ p }}</li>{% endfor %}</ul>
     {% if c.build.explanation %}<p>{{ c.build.explanation }}</p>{% endif %}
-    <p class="muted">No change was cut. Decide which text goes out or gets shorter.</p>
+    <p class="meta">No change was cut. Decide which text goes out or gets shorter.</p>
     {% endif %}
     {% if b.details %}<details class="more"><summary>Build details</summary><ul>{% for d in b.details %}<li>{{ d }}</li>{% endfor %}</ul></details>{% endif %}
   {% endif %}
@@ -256,21 +264,21 @@
 {# --- form answers ---------------------------------------------------------------------------------- #}
 <section class="panel" id="answers">
   <h2>Form answers ({{ c.answers|length }})</h2>
-  {% if c.form_todo %}<p class="flag">The form could not be read: {{ c.form_todo }}</p>{% endif %}
+  {% if c.form_todo %}<p class="callout warn compact">The form could not be read: {{ c.form_todo }}</p>{% endif %}
   {% if c.form_page %}<p><a class="text-link" href="{{ c.form_page if c.form_page.startswith(('https://', 'http://')) else '#' }}" target="_blank" rel="noopener noreferrer">Open the application form<span class="visually-hidden"> (opens in a new tab)</span></a></p>{% endif %}
   {% for a in c.answers %}
   <article class="answer" id="answer-{{ a.n }}">
-    <div class="q">{{ a.field }}{% if a.required %} <span class="muted">required</span>{% endif %}</div>
+    <div class="q">{{ a.field }}{% if a.required %} <span class="meta">required</span>{% endif %}</div>
     {% if a.is_file %}
-      <div class="text file">The resume PDF of this application{{ ' (final)' if c.live_stage in ('pdf sent', 'pdf approved') else ' (the preview above)' }}.</div>
+      <div class="block">The resume PDF of this application{{ ' (final)' if c.live_stage in ('pdf sent', 'pdf approved') else ' (the preview above)' }}.</div>
     {% else %}
-      <div class="text {{ 'empty' if not a.answer }}">{{ a.answer or 'No answer yet' }}</div>
+      <div class="block {{ 'empty' if not a.answer }}">{{ a.answer or 'No answer yet' }}</div>
     {% endif %}
-    <div class="line"><span class="label">Source</span>
-      {% if not (a.source == 'standing' and a.source_ids|select('string')|select('match_profile')|list) %}<span class="pill" title="{{ a.source }}">{{ a.source|source_label }}</span>{% endif %}{{ sources(a.source_ids) }}
-      {% if a.edited_by_you %}<span class="pill ok">edited by you</span>{% endif %}</div>
-    {% for f in a.flags %}<div class="flag">{{ f|flag_text }}</div>{% endfor %}
-    {% if a.needs_person %}<div class="flag need">Needs you: {{ a.needs_person }}</div>{% endif %}
+    <dl class="kv"><dt>Source</dt><dd class="tags">
+      {%- if not (a.source == 'standing' and a.source_ids|select('string')|select('match_profile')|list) %}<span class="tag src" title="{{ a.source }}">{{ a.source|source_label }}</span>{% endif %}{{ sources(a.source_ids) }}
+      {%- if a.edited_by_you %}<span class="tag ok">edited by you</span>{% endif %}</dd></dl>
+    {% for f in a.flags %}<div class="callout warn compact">{{ f|flag_text }}</div>{% endfor %}
+    {% if a.needs_person %}<div class="callout warn compact"><strong>Needs you: {{ a.needs_person }}</strong></div>{% endif %}
     {% if a.editable %}
     <details class="edit"{{ ' open' if a.start_open }}><summary>Edit<span class="visually-hidden"> the answer to: {{ a.field }}</span></summary>
       <form method="post" action="/job/{{ app_id }}/answer/{{ a.n }}" class="stack">
@@ -280,7 +288,7 @@
         <input type="text" name="text" value="{{ a.answer }}" maxlength="20000" aria-label="{{ a.field }}" data-editor="{{ a.n }}" data-limit="{{ a.limit or '' }}" autocomplete="off">
         {% endif %}
         <div class="edit-foot">
-          {% if a.limit %}<span class="counter{{ ' over' if a.answer|length > a.limit }}" data-counter="{{ a.n }}" aria-live="polite">{{ a.answer|length }} / {{ a.limit }}</span>{% endif %}
+          {% if a.limit %}<span class="counter meta{{ ' over' if a.answer|length > a.limit }}" data-counter="{{ a.n }}" aria-live="polite">{{ a.answer|length }} / {{ a.limit }}</span>{% endif %}
           <button class="btn" type="submit">Save</button>
         </div>
       </form>
@@ -288,14 +296,14 @@
     {% endif %}
   </article>
   {% else %}
-  <p class="muted">No form answers.</p>
+  <p class="meta">No form answers.</p>
   {% endfor %}
 </section>
 
 {% if c.steps %}
 <details class="panel"><summary>How this package was made</summary>
   <ul>{% for s in c.steps %}<li>{{ s }}</li>{% endfor %}</ul>
-  <p class="muted">Made {{ c.made_on }}.</p>
+  <p class="meta">Made {{ c.made_on }}.</p>
 </details>
 {% endif %}
 {% if not c.open %}</details>{% endif %}
