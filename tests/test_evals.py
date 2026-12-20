@@ -326,15 +326,16 @@ def run_cli(*args):
 
 
 def test_cli_public_set_all_suites_with_the_stub(capsys):
-    code = run_cli("--dataset", "public", "--suite", "all", "--stub", "--no-save")
+    code = run_cli("--dataset", "public", "--suite", "all", "--stub", "--no-save", "--verbose")
     out = capsys.readouterr().out
     assert code == 0
     assert "### Grounding" in out and "### Retrieval" in out and "### Verdict" in out
 
 
-def test_cli_verdict_needs_a_brain_flag(capsys):
-    assert run_cli("--suite", "verdict", "--no-save") == 2
-    assert "add --live" in capsys.readouterr().out
+def test_cli_verdict_uses_the_stub_without_live(capsys):
+    assert run_cli("--suite", "verdict", "--no-save") == 0
+    out = capsys.readouterr().out
+    assert "stub model, no model call" in out and "verdict" in out
 
 
 def test_cli_live_and_stub_exclude_each_other(capsys):

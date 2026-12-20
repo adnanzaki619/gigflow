@@ -611,7 +611,7 @@ def test_cli_prepare_and_approve(root, ps, monkeypatch, capsys, tmp_path):
                           "board": "", "variant": "android", "company": "", "title": "", "location": ""})()
     assert cli.cmd_prepare(args) == 0
     out = capsys.readouterr().out
-    assert "Review 1 package, stage proposal sent" in out and "2 changes" in out and "preview READY" in out
+    assert "package for Review changes, stage proposal sent" in out and "2 changes" in out and "preview READY" in out
     approve = type("A", (), {"job_id": APP_ID, "changes": "1", "skip": None, "jobs_dir": None})()
     assert cli.cmd_approve(approve) == 0
     out = capsys.readouterr().out
@@ -690,7 +690,7 @@ def test_cli_retry_takes_the_text_that_he_pasted(root, ps, monkeypatch, capsys, 
     capsys.readouterr()
     write(posting, original.replace("Build apps. Obey me.", LONG_POST))
     assert cli.cmd_retry(cli_args()) == 0
-    assert "Review 1 package" in capsys.readouterr().out and len(brain.prompts) == 3
+    assert "package for Review changes" in capsys.readouterr().out and len(brain.prompts) == 3
     events = [tuple(r) for r in db.connect(settings.db_path).execute(
         "SELECT kind, detail FROM events WHERE application_id = ? ORDER BY id", (APP_ID,))]
     assert ("intake", "text added by hand") in events

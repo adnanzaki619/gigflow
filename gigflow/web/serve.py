@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 
-from ..config import ConfigError, load_settings
+from ..config import NO_WORKSPACE, ConfigError, load_settings
 from . import auth, prepare
 from .app import Dashboard, create_app
 
@@ -18,7 +18,7 @@ def run(a: argparse.Namespace) -> int:
 
     s = load_settings()
     if s.job_search_root is None:
-        raise ConfigError("No job search folder configured. Set GIGFLOW_SEARCH_ROOT or job_search_root.")
+        raise ConfigError(NO_WORKSPACE)
     if a.lan and a.host:
         raise ServeError("Give --lan or --host, not both.")
     try:

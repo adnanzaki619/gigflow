@@ -29,7 +29,7 @@ jobs:
       - name: Public eval suites (grounding, retrieval, verdict with the stub brain)
         # Exits 1 when a threshold of examples/eval-sample/eval.json is missed. No private data, no model call.
         shell: bash  # bash with pipefail, so that the exit code of the eval is not hidden by tee
-        run: gigflow eval --dataset public --suite all --stub --no-save | tee eval-public.md
+        run: gigflow eval --dataset public --suite all --stub --no-save --verbose | tee eval-public.md
       - name: Keep the eval table
         if: always()
         uses: actions/upload-artifact@v7

@@ -58,11 +58,12 @@ def test_message_file(tmp_path, private):
     assert guard.run(["--message-file", str(msg)]) == 1
 
 
-def test_missing_blocklist_fails_closed(tmp_path, private):
+def test_missing_blocklist_checks_contact_data_only(tmp_path, private, capsys):
     (private / "blocklist.txt").unlink()
     f = tmp_path / "x.txt"
     f.write_text("hi\n", encoding="utf-8")
-    assert guard.run([str(f)]) == 1
+    assert guard.run([str(f)]) == 0  # before: every commit failed until a blocklist existed
+    assert "no blocklist" in capsys.readouterr().err
 
 
 def test_not_configured_skips(tmp_path, monkeypatch):

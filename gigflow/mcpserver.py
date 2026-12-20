@@ -88,7 +88,7 @@ class Store:
     def __init__(self, settings: Settings, *, include_personal: bool = False, jobs_dir: Path | None = None):
         if settings.data_dir is None or settings.job_search_root is None:
             raise ConfigError("The server needs the private data folder and the job search folder "
-                              "(GIGFLOW_DATA and GIGFLOW_SEARCH_ROOT, or ~/.gigflow.toml).")
+                              "(gigflow init, or GIGFLOW_DATA and GIGFLOW_WORKSPACE).")
         self.settings = settings
         self.kit_dir = settings.job_search_root / "applications"
         self.jobs_dir = Path(jobs_dir) if jobs_dir else self.kit_dir / "jobs"

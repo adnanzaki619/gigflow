@@ -188,7 +188,7 @@ def test_eval_adds_the_dense_settings_only_with_an_embedder():
 
 def test_cli_eval_with_the_stub_embedder(capsys):
     with pytest.raises(SystemExit) as e:
-        cli.main(["eval", "--suite", "retrieval", "--embedder", "stub", "--no-save"])
+        cli.main(["eval", "--suite", "retrieval", "--embedder", "stub", "--no-save", "--verbose"])
     assert e.value.code == 0
     assert "| all k20 |" in capsys.readouterr().out
 

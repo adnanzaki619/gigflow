@@ -745,7 +745,7 @@ def test_serve_without_a_workspace_is_an_error(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("GIGFLOW_CONFIG", str(tmp_path / "none.toml"))
     with pytest.raises(SystemExit) as e:
         cli.main(["serve"])
-    assert e.value.code == 1 and "No job search folder" in capsys.readouterr().out
+    assert e.value.code == 1 and "No workspace configured" in capsys.readouterr().out
 
 
 def test_the_dashboard_module_has_no_browser_or_submit_code():

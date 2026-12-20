@@ -14,6 +14,16 @@ def no_network(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
 
 
+@pytest.fixture(autouse=True)
+def no_real_settings(monkeypatch, tmp_path):
+    """No test reads the settings of the machine it runs on (~/.gigflow.toml, the environment): a test that needs
+    settings sets its own."""
+    monkeypatch.setenv("GIGFLOW_CONFIG", str(tmp_path / "no-settings.toml"))
+    for name in ("GIGFLOW_DATA", "GIGFLOW_WORKSPACE", "GIGFLOW_SEARCH_ROOT", "JOB_AGENT_DATA", "JOB_AGENT_SEARCH_ROOT",
+                 "JOB_AGENT_CONFIG"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def conn():
     c = db.connect(":memory:")

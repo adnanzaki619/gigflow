@@ -321,6 +321,21 @@ def _add_row(conn: sqlite3.Connection, app_id: str, posting: Posting, variant: s
     return new
 
 
+BUILD_TOOLS = ("new-application.ps1", "archive-posting.ps1", "build-application.ps1")
+
+
+def missing_tools(root: Path) -> list[str]:
+    """The resume build tools that the workspace lacks (they live in <workspace>/tools)."""
+    return [name for name in BUILD_TOOLS if not (Path(root) / "tools" / name).is_file()]
+
+
+def missing_tools_message(root: Path, tool: Path | None = None) -> str:
+    where = tool or Path(root) / "tools"
+    return (f"The resume build tools are not in this workspace ({where} is missing). intake, prepare and approve "
+            "call PowerShell tools of the author's own setup that are not part of this repository (see README, "
+            "Limitations). Without them, try gigflow dev eval and gigflow dev rag <words> on the sample kit.")
+
+
 def intake(
     conn: sqlite3.Connection,
     root: Path,
@@ -341,7 +356,7 @@ def intake(
     archive_tool = root / "tools" / "archive-posting.ps1"
     for tool in (new_tool, archive_tool):
         if not tool.is_file():
-            raise IntakeError(f"Tool not found: {tool}")
+            raise IntakeError(missing_tools_message(root, tool))
 
     found, messages = read_posting(url, board)
 

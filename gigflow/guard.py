@@ -70,11 +70,15 @@ def contact_rules(terms: dict[str, str]) -> list[Rule]:
     return rules
 
 
-def load_rules(settings: Settings) -> list[Rule]:
+def load_rules(settings: Settings, say=None) -> list[Rule]:
+    """The blocklist terms and the contact data of the profile. Without a blocklist, the contact data only."""
     blocklist = settings.blocklist_path
+    rules: list[Rule] = []
     if blocklist is None or not blocklist.is_file():
-        raise ConfigError(f"Blocklist not found: {blocklist}")
-    rules = parse_blocklist(blocklist.read_text(encoding="utf-8"))
+        if say:
+            say(f"privacy guard: no blocklist ({blocklist}), checking contact data only")
+    else:
+        rules = parse_blocklist(blocklist.read_text(encoding="utf-8"))
     if settings.profile_path.is_file():
         rules += contact_rules(contact_terms(load_profile(settings.profile_path)))
     return rules
@@ -123,7 +127,7 @@ def run(argv: list[str] | None = None) -> int:
         print("privacy guard: no private data folder configured; skipped", file=sys.stderr)
         return 0
     try:
-        rules = load_rules(settings)
+        rules = load_rules(settings, say=lambda m: print(m, file=sys.stderr))
     except ConfigError as e:
         print(f"privacy guard: {e}", file=sys.stderr)
         return 1

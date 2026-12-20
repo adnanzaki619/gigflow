@@ -4,10 +4,11 @@ One setting points the app at a private folder outside this repository:
 the environment variable GIGFLOW_DATA, or else `data_dir` in ~/.gigflow.toml.
 Without either, the app runs on the public sample profile only.
 
-The job-search workspace (PowerShell tools and job folders) is a second setting:
-`job_search_root` in the same file, or GIGFLOW_SEARCH_ROOT. When the data folder comes
-from the environment, only the environment is read, so a test run on temporary data
-never writes into the workspace named in the file.
+The workspace (the kit, the job folders and, for the full pipeline, the PowerShell resume
+build tools) is a second setting: `workspace` in the same file (or its older name
+`job_search_root`), or GIGFLOW_WORKSPACE (or its older name GIGFLOW_SEARCH_ROOT). When the data
+folder comes from the environment, only the environment is read, so a test run on temporary
+data never writes into the workspace named in the file. `gigflow init` writes the file.
 
 The project was called job-agent before: the old names still work when the new ones are not
 set (JOB_AGENT_DATA, JOB_AGENT_SEARCH_ROOT, JOB_AGENT_CONFIG, ~/.job-agent.toml, and a
@@ -23,11 +24,14 @@ from pathlib import Path
 from typing import Mapping
 
 ENV_VAR = "GIGFLOW_DATA"
-ROOT_ENV_VAR = "GIGFLOW_SEARCH_ROOT"
+WORKSPACE_ENV_VAR = "GIGFLOW_WORKSPACE"
+ROOT_ENV_VAR = WORKSPACE_ENV_VAR  # the name the code used before; the variable it read is now an alias
+OLD_WORKSPACE_ENV_VAR = "GIGFLOW_SEARCH_ROOT"
 CONFIG_FILE_ENV_VAR = "GIGFLOW_CONFIG"
 DEFAULT_CONFIG_FILE = Path.home() / ".gigflow.toml"
 LEGACY_CONFIG_FILE = Path.home() / ".job-agent.toml"
-LEGACY_ENV = {ENV_VAR: "JOB_AGENT_DATA", ROOT_ENV_VAR: "JOB_AGENT_SEARCH_ROOT", CONFIG_FILE_ENV_VAR: "JOB_AGENT_CONFIG"}
+LEGACY_ENV = {ENV_VAR: ("JOB_AGENT_DATA",), WORKSPACE_ENV_VAR: (OLD_WORKSPACE_ENV_VAR, "JOB_AGENT_SEARCH_ROOT"),
+              CONFIG_FILE_ENV_VAR: ("JOB_AGENT_CONFIG",)}
 DB_FILE = "gigflow.sqlite3"
 LEGACY_DB_FILE = "job-agent.sqlite3"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -38,11 +42,22 @@ class ConfigError(Exception):
     pass
 
 
+NO_DATA = "No private data folder configured: run gigflow init (or set GIGFLOW_DATA)."
+NO_WORKSPACE = "No workspace configured: run gigflow init (or set GIGFLOW_WORKSPACE)."
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path | None
     source: str  # "env", "file", or "none"
     job_search_root: Path | None = None
+    data_from: str = ""  # where the data folder came from, for doctor: "env GIGFLOW_DATA", "config <file>", ""
+    workspace_from: str = ""
+    config_path: Path | None = None  # the settings file that was read, if any
+
+    @property
+    def workspace(self) -> Path | None:
+        return self.job_search_root
 
     @property
     def is_private(self) -> bool:
@@ -51,9 +66,7 @@ class Settings:
     @property
     def db_path(self) -> Path:
         if self.data_dir is None:
-            raise ConfigError(
-                f"No private data folder configured. Set {ENV_VAR} or data_dir in {DEFAULT_CONFIG_FILE}."
-            )
+            raise ConfigError(NO_DATA)
         path = self.data_dir / DB_FILE
         legacy = self.data_dir / LEGACY_DB_FILE
         return legacy if not path.exists() and legacy.exists() else path
@@ -69,35 +82,54 @@ class Settings:
         return None if self.data_dir is None else self.data_dir / "blocklist.txt"
 
 
+def config_file_path(env: Mapping[str, str] | None = None) -> Path:
+    """The settings file that is read (and that `gigflow init` writes): GIGFLOW_CONFIG, ~/.gigflow.toml, or the old
+    ~/.job-agent.toml when only that one exists."""
+    env = os.environ if env is None else env
+    override, _ = _env(env, CONFIG_FILE_ENV_VAR)
+    if override:
+        return Path(override).expanduser()
+    if not DEFAULT_CONFIG_FILE.is_file() and LEGACY_CONFIG_FILE.is_file():
+        return LEGACY_CONFIG_FILE
+    return DEFAULT_CONFIG_FILE
+
+
 def load_settings(env: Mapping[str, str] | None = None, config_file: Path | None = None) -> Settings:
     env = os.environ if env is None else env
-    root = _env(env, ROOT_ENV_VAR)
-    value = _env(env, ENV_VAR)
+    root, root_name = _env(env, WORKSPACE_ENV_VAR)
+    value, value_name = _env(env, ENV_VAR)
     if value:
-        return Settings(_checked_dir(Path(value), ENV_VAR), "env", _checked_root(root, ROOT_ENV_VAR))
+        ws = _checked_root(root, root_name)
+        return Settings(_checked_dir(Path(value), value_name), "env", ws, f"env {value_name}",
+                        f"env {root_name}" if ws else "")
     if config_file is None:
-        override = _env(env, CONFIG_FILE_ENV_VAR)
-        if override:
-            config_file = Path(override)
-        else:
-            config_file = DEFAULT_CONFIG_FILE
-            if not config_file.is_file() and LEGACY_CONFIG_FILE.is_file():
-                config_file = LEGACY_CONFIG_FILE
+        config_file = config_file_path(env)
     if config_file.is_file():
         with config_file.open("rb") as f:
-            data = tomllib.load(f)
+            try:
+                data = tomllib.load(f)
+            except tomllib.TOMLDecodeError as e:
+                raise ConfigError(f"Settings file {config_file} is not valid TOML: {e}") from None
         raw = str(data.get("data_dir", "")).strip()
-        origin = ROOT_ENV_VAR if root else str(config_file)
-        search_root = _checked_root(root or str(data.get("job_search_root", "")).strip(), origin)
+        file_root = str(data.get("workspace", "") or data.get("job_search_root", "")).strip()
+        origin = root_name if root else str(config_file)
+        search_root = _checked_root(root or file_root, origin)
+        ws_from = (f"env {root_name}" if root else f"config {config_file}") if search_root else ""
         if raw:
-            return Settings(_checked_dir(Path(raw).expanduser(), str(config_file)), "file", search_root)
-        return Settings(None, "none", search_root)
-    return Settings(None, "none", _checked_root(root, ROOT_ENV_VAR))
+            return Settings(_checked_dir(Path(raw).expanduser(), str(config_file)), "file", search_root,
+                            f"config {config_file}", ws_from, config_file)
+        return Settings(None, "none", search_root, "", ws_from, config_file)
+    ws = _checked_root(root, root_name)
+    return Settings(None, "none", ws, "", f"env {root_name}" if ws else "")
 
 
-def _env(env: Mapping[str, str], name: str) -> str:
-    """The variable, or its old job-agent name when the new one is not set."""
-    return env.get(name, "").strip() or env.get(LEGACY_ENV[name], "").strip()
+def _env(env: Mapping[str, str], name: str) -> tuple[str, str]:
+    """(value, the name it was read from): the variable, or one of its older names when the new one is not set."""
+    for n in (name, *LEGACY_ENV[name]):
+        v = env.get(n, "").strip()
+        if v:
+            return v, n
+    return "", name
 
 
 def _checked_root(raw: str, origin: str) -> Path | None:
@@ -105,9 +137,9 @@ def _checked_root(raw: str, origin: str) -> Path | None:
         return None
     path = Path(raw).expanduser().resolve()
     if not path.is_dir():
-        raise ConfigError(f"Job search folder from {origin} does not exist: {path}")
+        raise ConfigError(f"Workspace from {origin} does not exist: {path}")
     if _is_inside(path, REPO_ROOT):
-        raise ConfigError(f"Job search folder must be outside the repository: {path}")
+        raise ConfigError(f"Workspace must be outside the repository: {path}")
     return path
 
 
