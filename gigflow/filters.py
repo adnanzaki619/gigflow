@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from . import pay as paytext
 from .sources import Found
 
 # --- excluded industries / employers -----------------------------------------------
@@ -213,43 +214,20 @@ class Verdict:
     blockers: list[str] = field(default_factory=list)
     pay: str = ""  # the stated range, as read
     below_pay: bool = False
+    pay_range: paytext.PayRange | None = None  # the same range as numbers (for sorting and a minimum)
 
 
 # --- pay (a flag, never a filter) -----------------------------------------------
 
-_AMOUNT = r"(\d{2,3}(?:[,.]\d{3})+|\d{2,3}(?:\.\d+)?\s?[kK])"
-_CUR = r"(CA\$|C\$|CAD\s?\$?|US\$|USD\s?\$?|\$)"
-PAY_RANGE = re.compile(
-    _CUR + r"\s?" + _AMOUNT + r"\s?(CAD|USD)?\s*(?:-|\u2013|\u2014|to)\s*" + r"(?:CA\$|C\$|CAD|US\$|USD|\$)?\s?" + _AMOUNT
-    + r"\s?(CAD|USD)?",
-)
-
-
-def _money(text: str) -> int:
-    text = text.replace(" ", "")
-    if text[-1] in "kK":
-        return int(float(text[:-1]) * 1000)
-    return int(re.sub(r"[,.]", "", text))
-
-
 def pay(text: str, region: str, rules: Rules) -> tuple[str, bool]:
-    """(the stated base range, below the competitive mid-level range?). Region: "Canada", "United States" or other."""
-    ranges = []
-    for m in PAY_RANGE.finditer(text or ""):
-        low, high = _money(m.group(2)), _money(m.group(4))
-        if not (30_000 <= low <= high <= 1_000_000):
-            continue
-        marks = " ".join(x or "" for x in (m.group(1), m.group(3), m.group(5)))
-        currency = "CAD" if re.search(r"CA\$|C\$|CAD", marks) else ("USD" if re.search(r"US\$|USD", marks) else "")
-        ranges.append((currency, low, high))
-    if not ranges:
+    """(the stated range, below the competitive mid-level range?). Region: "Canada", "United States" or other.
+    The range is read by `pay.parse` (conservative: "" when unclear). Only a yearly CAD or USD range is compared."""
+    r = paytext.parse(text, region)
+    if r is None:
         return "", False
-    home = {"Canada": "CAD", "United States": "USD"}.get(region, "")
-    pick = next((r for r in ranges if r[0] == home), None) or next((r for r in ranges if not r[0]), None) or ranges[0]
-    currency = pick[0] or home
-    label = f"{currency or '$'} {pick[1]:,}-{pick[2]:,}" + (" + equity" if re.search(r"\bequity\b", text, re.I) else "")
-    floor = {"CAD": rules.pay_min_cad, "USD": rules.pay_min_usd}.get(currency)
-    return label, bool(floor and pick[2] < floor)
+    label = r.label + (" + equity" if re.search(r"\bequity\b", text, re.I) else "")
+    floor = {"CAD": rules.pay_min_cad, "USD": rules.pay_min_usd}.get(r.currency) if r.period == "year" else None
+    return label, bool(floor and r.high < floor)
 
 
 # --- the rule pre-pass before the fit check (clear mismatches cost no model call) -----------
@@ -403,4 +381,4 @@ def judge(found: Found, rules: Rules, sponsors: bool = False) -> Verdict:
     stated, below = pay(text, region, rules)
     if below:
         blockers.append("pay below range")
-    return Verdict(True, "", kind, level, rule, tier, blockers, stated, below)
+    return Verdict(True, "", kind, level, rule, tier, blockers, stated, below, paytext.parse(text, region))

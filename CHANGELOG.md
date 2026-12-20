@@ -4,6 +4,15 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Discovery: pay range from the post text (`gigflow/pay.py`), replacing the narrower reader in `filters.py`. Reads
+  currency (CAD, USD, GBP, EUR; a bare `$` takes the region's dollar), low, high and period (year or hour) from forms
+  such as "$120,000 - $145,000", "CAD 120K-145K", "$120-145k", "120 000 $ à 145 000 $", "£50,000 - £60,000",
+  "€60.000 - €70.000" and "$45 - $60 per hour". Conservative: no range without a currency mark, none per month, none
+  when "$45-60" could be hourly or in thousands, none when two different ranges are left for the region. The Pay
+  column of the list is filled from it (hourly as "CAD 45-60/hour"; only a yearly CAD or USD range is compared with
+  the "pay below range" floor). New `discover` options: `--sort-pay` (highest stated yearly top first, hourly x 2080,
+  each in its own currency, no pay last) and `--min-pay [CUR:]AMOUNT` (repeatable; hides posts whose stated pay tops
+  out below it, posts with no stated pay stay listed). Pay is still never a filter of the run itself.
 - Discovery: a refused Workday post page no longer loses the company's list. Before, one HTTP 429 on a post page
   dropped the whole board. Now the posts already listed are kept, the refused post (and any wanted post after it:
   no further page of that site is asked for once it refuses) carries `text_missing` and the Blockers note "text of

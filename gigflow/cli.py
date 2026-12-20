@@ -414,6 +414,7 @@ def cmd_discover(a: argparse.Namespace) -> int:
         if not config_path.is_file():
             raise ConfigError(f"No discovery file: {config_path} (a sample is examples/discover-sample.toml).")
         config = discover.load_config(config_path)
+        min_pay = discover.parse_min_pay(a.min_pay)
         conn = db.connect(s.db_path)
         tracker_csv = s.job_search_root / "applications" / "tracker.csv"
         fetcher = sources.Fetcher(delay=a.delay)
@@ -442,7 +443,7 @@ def cmd_discover(a: argparse.Namespace) -> int:
             checked = recheck.run(conn, fetcher, a.recheck, known, boards, today, progress=say, excluded=excluded)
             result.excluded_listed = len(skipped)
         out = a.out or s.job_search_root / "applications" / f"job-list-{today.isoformat()}.md"
-        text = discover.render(result, today, checked)
+        text = discover.render(result, today, checked, sort_pay=a.sort_pay, min_pay=min_pay)
         Path(out).write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
     except (ConfigError, discover.DiscoverError, OSError) as e:
         print(f"discover: ERROR {e}")
@@ -613,6 +614,10 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--recheck", action="append", type=Path, default=[],
                    help="an older job list (CSV or Markdown) whose postings are checked again (repeatable)")
     s.add_argument("--delay", type=float, default=1.0, help="seconds between two requests to the same host")
+    s.add_argument("--sort-pay", action="store_true", help="order the list by stated pay, highest first (no pay last)")
+    s.add_argument("--min-pay", action="append", default=[], metavar="[CUR:]AMOUNT",
+                   help="hide posts whose stated yearly pay tops out below this (e.g. 120k, CAD:120000, USD:150k; "
+                        "repeatable); posts with no stated pay stay listed")
     s.add_argument("--verbose", action="store_true", help="print each step")
     s.add_argument("--no-rag", action="store_true", help="give the model the whole kit files, not retrieved entries")
     s.add_argument("--embeddings", action="store_true", help=argparse.SUPPRESS)

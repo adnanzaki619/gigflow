@@ -399,7 +399,8 @@ def test_recheck_marks_closed_and_skips_applied(conn, tmp_path):
     ("Compensation: $120K - $140K", "United States", "USD 120,000-140,000", True),
     ("US: $160,000 to $200,000 USD; Canada: $100,000 - $130,000 CAD", "Canada", "CAD 100,000-130,000", False),
     ("Salary: $95,000 - $105,000", "Canada", "CAD 95,000-105,000", True),
-    ("$45 - $60 per hour", "Canada", "", False),
+    ("$45 - $60 per hour", "Canada", "CAD 45-60/hour", False),  # hourly: read, never compared with the yearly floor
+    ("$45 - $60", "Canada", "", False),  # hourly or in thousands? no guess
     ("No pay stated.", "Canada", "", False),
 ])
 def test_pay_is_read(text, region, label, below):
@@ -587,3 +588,56 @@ def test_recheck_skips_excluded_employers(conn, tmp_path):
     assert [r.item.company for r in results] == ["Other"]
     assert not any("bigco" in u for u in f.opener.calls)
     assert conn.execute("SELECT stage FROM leads WHERE company = 'Bigco'").fetchone()[0] == "dropped"
+
+
+# --- pay from the text: fill the column, sort and a minimum ------------------------------------
+
+def _pay_run(conn, fit=True):
+    # French text as HTML entities: the fake board answers ASCII JSON.
+    exp = "3+ years of experience. "
+    pages = {GH: gh_board(
+        (1, "Android Engineer", "Toronto", exp + "The base salary range is $120,000 - $140,000."),
+        (2, "Android Developer", "Toronto", exp + "Salaire : 150 000 $ &agrave; 170 000 $ par ann&eacute;e."),
+        (3, "Mobile Engineer, Android", "Toronto", exp + "No pay stated."),
+        (4, "Android Engineer II", "Toronto", exp + "Pay: $45 - $50 per hour."),
+    )}
+    fit_fn = (lambda f: ("high", "android", "Fits.", True, "")) if fit else None
+    return discover.run(conn, discover.Config([Target("Acme", greenhouse="acme")]), fetcher(pages), fit_fn=fit_fn,
+                        today=TODAY)
+
+
+def test_pay_column_is_filled_from_the_text(conn):
+    result = _pay_run(conn)
+    pays = {l.found.job_id: l.verdict.pay for l in result.kept}
+    assert pays == {"1": "CAD 120,000-140,000", "2": "CAD 150,000-170,000", "3": "", "4": "CAD 45-50/hour"}
+    assert "| CAD 150,000-170,000 |" in discover.render(result, TODAY)
+
+
+def test_list_sorted_by_pay(conn):
+    text = discover.render(_pay_run(conn), TODAY, sort_pay=True)
+    rows = [line for line in text.splitlines() if line.startswith("| ") and "| high |" in line]
+    assert [r.split("|")[5].strip() for r in rows] == [
+        "Android Developer", "Android Engineer", "Android Engineer II", "Mobile Engineer, Android"]  # 170k, 140k, 104k, none
+    assert "Sorted by stated pay" in text
+
+
+def test_list_sorted_by_pay_before_the_fit_check(conn):
+    text = discover.render(_pay_run(conn, fit=False), TODAY, sort_pay=True)
+    section = text.split("## Kept by the filters, not fit-checked yet")[1]
+    rows = [line for line in section.splitlines() if line.startswith("| ") and "Acme" in line]
+    assert rows[0].split("|")[4].strip() == "Android Developer" and rows[-1].split("|")[4].strip() == "Mobile Engineer, Android"
+
+
+def test_min_pay_hides_low_stated_pay_only(conn):
+    result = _pay_run(conn)
+    text = discover.render(result, TODAY, min_pay=discover.parse_min_pay(["CAD:130k"]))
+    assert "Android Developer |" in text and "Mobile Engineer, Android" in text  # no stated pay stays
+    assert "Android Engineer II" not in text  # 50/hour x 2080 = 104,000 < 130,000
+    assert "| Android Engineer |" in text  # top 140,000 >= 130,000
+    assert "Hidden by the pay minimum (CAD 130,000 per year" in text
+
+
+def test_parse_min_pay():
+    assert discover.parse_min_pay(["120000", "usd:150k"]) == {"": 120000, "USD": 150000}
+    with pytest.raises(discover.DiscoverError):
+        discover.parse_min_pay(["lots"])

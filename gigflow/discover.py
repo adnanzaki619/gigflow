@@ -577,9 +577,37 @@ def _why(lead: Lead) -> str:
     return f"not fit-checked ({lead.verdict.kind} post)"
 
 
+def parse_min_pay(values: Iterable[str]) -> dict[str, float]:
+    """`--min-pay` values: "120000" (any currency) or "CAD:120000", "USD:150k" (one currency) -> {currency or "": amount}."""
+    out: dict[str, float] = {}
+    for value in values:
+        m = re.fullmatch(r"\s*(?:([A-Za-z]{3})\s*:\s*)?(\d+(?:\.\d+)?)\s*([kK]?)\s*", value or "")
+        if not m:
+            raise DiscoverError(f"--min-pay {value!r}: give an amount per year such as 120000, 120k or CAD:120000")
+        out[(m.group(1) or "").upper()] = float(m.group(2)) * (1000 if m.group(3) else 1)
+    return out
+
+
+def below_min_pay(lead: Lead, min_pay: dict[str, float]) -> bool:
+    """Is the stated pay of the lead under the minimum for its currency? A lead with no stated pay never is."""
+    r = lead.verdict.pay_range
+    if r is None or not min_pay:
+        return False
+    floor = min_pay.get(r.currency, min_pay.get(""))
+    return floor is not None and r.yearly_high < floor
+
+
+def by_pay(leads: list[Lead]) -> list[Lead]:
+    """Highest stated yearly top first (an hourly top x 2080, each in its own currency); no stated pay last. Stable."""
+    return sorted(leads, key=lambda l: (l.verdict.pay_range is None,
+                                        -(l.verdict.pay_range.yearly_high if l.verdict.pay_range else 0)))
+
+
 def render(result: RunResult, today: date, recheck: list | None = None, title: str = "Job list",
-           max_unchecked: int = 40) -> str:
+           max_unchecked: int = 40, sort_pay: bool = False, min_pay: dict[str, float] | None = None) -> str:
     kept = result.kept
+    min_pay = min_pay or {}
+    hidden_by_pay = [l for l in kept if below_min_pay(l, min_pay)]
     fits = {k: sum(1 for l in kept if l.fit == k) for k in ("high", "medium", "low")}
     unchecked = sum(1 for l in kept if not l.fit)
     skipped = [l for l in kept if not l.fit and l.prepass]
@@ -619,8 +647,18 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
                      + (f", {result.live_unchecked} could not be checked (marked in Blockers)" if result.live_unchecked else "") + ".")
     if result.fit_errors:
         lines.append(f"- Fit checks that failed: {len(result.fit_errors)} (listed at the end).")
-    checked = [l for l in kept if l.fit]
-    waiting = [l for l in kept if not l.fit and not l.prepass]
+    if min_pay:
+        floors = ", ".join(f"{c or 'any currency'} {a:,.0f}" for c, a in min_pay.items())
+        lines.append(f"- Hidden by the pay minimum ({floors} per year; posts with no stated pay stay listed): "
+                     f"{len(hidden_by_pay)}.")
+    if sort_pay:
+        lines.append("- Sorted by stated pay: the top of the yearly range, highest first, each in its own currency "
+                     "(no exchange rate; hourly x 2080); posts with no stated pay last.")
+    shown_leads = [l for l in kept if l not in hidden_by_pay]
+    checked = [l for l in shown_leads if l.fit]
+    waiting = [l for l in shown_leads if not l.fit and not l.prepass]
+    if sort_pay:
+        checked = by_pay(checked)
     lines += ["", "## Fit-checked", "",
               "| # | Fit | Kind | Company | Title | Location / remote rule | Level | Pay | Posted | Link | Why | Blockers | Startup / growth |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -637,6 +675,8 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
     if waiting:
         waiting.sort(key=Lead.prescore)
         shown = waiting[:max_unchecked]
+        if sort_pay:
+            shown = by_pay(shown)  # the same most likely posts, in pay order
         lines += ["", f"## Kept by the filters, not fit-checked yet ({len(waiting)}; the {len(shown)} most likely shown)", "",
                   "Next runs check these first (the fit limit per run keeps the model calls small).", "",
                   "| # | Kind | Company | Title | Location / remote rule | Level | Pay | Posted | Link | Blockers | Startup / growth |",
