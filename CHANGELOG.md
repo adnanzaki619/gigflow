@@ -4,6 +4,27 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Dashboard: the ends of the flow. A **Leads** tab next to the queue lists the open leads of `gigflow discover` (not
+  dropped, closed, dismissed or already a job): fit tag, company, title, place and remote rule, pay, posted date, age
+  and the fit reason on one line; filter by fit (high, medium, low, not checked) and kind, sort by fit then newest or
+  by pay. Per lead: "Open the posting", "Not interested" (stored in the new `leads.dismissed_on`; the next discover
+  run keeps it out; Undo brings it back) and "Prepare this one": a page says it makes model calls, then intake and
+  the Review 1 package run in a background thread, one at a time, with a progress page, a link to the new job when
+  ready and errors in a Callout. Discover now stores each lead's pay (`leads.pay`, `pay_top`). **Mark applied** works
+  on any job from "Fill the form" on, with or without a Review 2 (date, default today, and an optional note; the
+  Review 2 records are kept when there is one), with the same confirm question. After applying: a **follow-up date**
+  (7 days after the applied date, editable or removable) shows on the queue row as the next step ("Follow up
+  Dec 27", attention when due, and a due one counts in "jobs need you") and on the job page; an **outcome menu**
+  records interview, offer, rejected or withdrawn (or back to no answer yet) with its date and an event, with a
+  history on the job page. Rejected and withdrawn move to Archived and end the follow-up; interview and offer stay
+  in Applied with their own tone. The tracker CSV keeps its 16 columns: the follow-up travels in "Next action"
+  ("follow up on 2026-12-27"), the outcome in "Stage" and "Result" ("interview on 2026-12-22"); `export-tracker`
+  also writes the dismissed leads to `<tracker>.dismissed-leads.csv`, which `import-tracker` reads back. Old
+  databases get the new columns on open (schema 4).
+  Fix: the dashboard sent `Referrer-Policy: no-referrer`, so browsers sent `Origin: null` on its own form posts and
+  the same-origin check refused every button with "Not allowed from another site" (since M3; the tests sent no
+  Origin header). The policy is now `same-origin` (still no address to other sites), and `Origin: null` passes
+  only with `Sec-Fetch-Site: same-origin`.
 - Dashboard: clearer queue and job page, and fixes. Approving now applies exactly the ticked changes: one button
   whose label follows the ticks ("Approve 2 changes", "Approve 1 of 2 changes", "Approve without changes") replaces
   "Approve all", "Approve ticked" and the hidden "Approve, no changes"; the server skips every unticked change and

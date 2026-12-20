@@ -12,7 +12,7 @@ stopping before Submit. You approve each change and click Submit yourself.
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 <p>
-  <img src="docs/dashboard-queue.png" alt="Dashboard queue: made-up jobs grouped by what needs you, each with its next step, fit and age" width="49%">
+  <img src="docs/dashboard-queue.png" alt="Dashboard queue: made-up jobs grouped by what needs you, each with its next step, fit and age, under Queue and Leads tabs" width="49%">
   <img src="docs/dashboard-changes.png" alt="Job page: two proposed resume changes, each with its sources in plain words; one change dropped by the checks" width="49%">
 </p>
 
@@ -55,7 +55,7 @@ what reaches an employer.
   cited source is flagged.
 - **It never submits.** An application is public, made in your name and cannot be taken back. The form filler drives
   your own Chrome (Playwright) and stops before every submit button, password, CAPTCHA, consent box and file
-  picker. "I submitted it" on the dashboard only records what you did.
+  picker. "I submitted it" on the dashboard only records what you did, on the date you give.
 - **The model has no tools.** Model calls go through `claude -p` with every built-in tool removed and MCP isolated
   (`--tools "" --strict-mcp-config`). The model sees text and returns JSON; all reading and writing is done by
   Python code that the tests cover.
@@ -77,7 +77,7 @@ git clone https://github.com/adnanzaki619/gigflow.git
 cd gigflow
 py -3 -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
-.venv\Scripts\python -m pytest -q                       # 540 tests, no network, no model
+.venv\Scripts\python -m pytest -q                       # 754 tests, no network, no model
 .venv\Scripts\gigflow doctor                            # config, sample profile, is `claude` on PATH
 .venv\Scripts\gigflow eval --dataset public --suite all --stub
 ```
@@ -108,7 +108,7 @@ installed Chrome.
 | `gigflow propose <job>` | One model call proposes resume changes as exact old text, new text and source ids; Python checks each one. No file is edited. |
 | `gigflow answers <job>` | Fills form fields from standing answers, then from a rule table of common fields (name, email, phone, links, address, place, work authorization, sponsorship, "how did you hear", pronouns), then from the bank of approved answers, and only then drafts the rest with the model, with citations. Reports how many fields each path answered. Salary, references and consent go to a "needs you" list. Per-field length limits are enforced. |
 | `gigflow prepare <job>` | Fit, proposals, answers and a preview build in one review package. |
-| `gigflow serve` | Phone-friendly dashboard. The queue is grouped by what needs you (a package to review, a final PDF or a filled form to check), each job with its next step. A job's page follows the work: what needs you, the changes with their sources and the page they make, the drafted answers (edited in place, with the form's length limit), then one approve button that applies exactly the ticked changes. Undo: send a final PDF back to the review, or restore a skipped job. Light and dark themes follow the system or a switch in the header. Binds to this PC only; opening it to the home network requires a token. |
+| `gigflow serve` | Phone-friendly dashboard. The queue is grouped by what needs you (a package to review, a final PDF or a filled form to check), each job with its next step. A job's page follows the work: what needs you, the changes with their sources and the page they make, the drafted answers (edited in place, with the form's length limit), then one approve button that applies exactly the ticked changes. Undo: send a final PDF back to the review, or restore a skipped job. A Leads tab lists what `gigflow discover` found (fit, pay, place, age, the fit reason; filter by fit and kind, sort by fit or pay): open the posting, mark it Not interested (with Undo; discover keeps it out), or prepare it in the background after a page that says it uses model calls. From the "Fill the form" stage on, record an application you sent yourself (date and note); then a follow-up date (due ones count as needing you) and the outcome: interview, offer, rejected or withdrawn, each kept with its date. Light and dark themes follow the system or a switch in the header. Binds to this PC only; opening it to the home network requires a token. |
 | `gigflow approve <job>` | Applies only the approved changes and builds the final PDF. |
 | `gigflow fill <job>` | After you approve the final page: fills the Greenhouse, Ashby or Workday form in your Chrome and stops before Submit (Workday: step by step up to its review page; it stops at a sign-in or account page and never creates an account or types a password). A field the approved answers do not cover is matched without a model by its label, `autocomplete`, `name`, `id`, automation id, `aria-label` or placeholder. The job page then shows the filled form to check: what was filled (and by which path) and what is left to you. |
 | `gigflow eval` | Grounding, retrieval and verdict suites on the public sample set or a private labelled set. |
@@ -123,7 +123,7 @@ confirm also shows under Needs you.
 
 ## Testing
 
-- **713 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
+- **754 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
   test runs only where Chrome and Playwright are installed.
 - **CI** (GitHub Actions, Windows, Python 3.12 and 3.13): the tests, then the public eval suites, which fail the
   build when a threshold in `examples/eval-sample/eval.json` is missed.
