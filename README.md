@@ -108,21 +108,22 @@ installed Chrome.
 | `gigflow propose <job>` | One model call proposes resume changes as exact old text, new text and source ids; Python checks each one. No file is edited. |
 | `gigflow answers <job>` | Fills form fields from standing answers, then from a rule table of common fields (name, email, phone, links, address, place, work authorization, sponsorship, "how did you hear", pronouns), then from the bank of approved answers, and only then drafts the rest with the model, with citations. Reports how many fields each path answered. Salary, references and consent go to a "needs you" list. Per-field length limits are enforced. |
 | `gigflow prepare <job>` | Fit, proposals, answers and a preview build in one review package. |
-| `gigflow serve` | Phone-friendly dashboard: the queue, keyword coverage, each change with its sources, the drafted answers, approve / edit / skip. Binds to this PC only; opening it to the home network requires a token. |
+| `gigflow serve` | Phone-friendly dashboard. The queue is grouped by what needs you (a package to review, a final PDF or a filled form to check), each job with its next step. A job's page follows the work: what needs you, the changes with their sources and the page they make, the drafted answers (edited in place, with the form's length limit), then one approve button that applies exactly the ticked changes. Undo: send a final PDF back to the review, or restore a skipped job. Binds to this PC only; opening it to the home network requires a token. |
 | `gigflow approve <job>` | Applies only the approved changes and builds the final PDF. |
-| `gigflow fill <job>` | After you approve the final page: fills the Greenhouse, Ashby or Workday form in your Chrome and stops before Submit (Workday: step by step up to its review page; it stops at a sign-in or account page and never creates an account or types a password). A field the approved answers do not cover is matched without a model by its label, `autocomplete`, `name`, `id`, automation id, `aria-label` or placeholder. A second review card shows what was filled (and by which path) and what is left to you. |
+| `gigflow fill <job>` | After you approve the final page: fills the Greenhouse, Ashby or Workday form in your Chrome and stops before Submit (Workday: step by step up to its review page; it stops at a sign-in or account page and never creates an account or types a password). A field the approved answers do not cover is matched without a model by its label, `autocomplete`, `name`, `id`, automation id, `aria-label` or placeholder. The job page then shows the filled form to check: what was filled (and by which path) and what is left to you. |
 | `gigflow eval` | Grounding, retrieval and verdict suites on the public sample set or a private labelled set. |
 | `gigflow mcp` | Read-only MCP server on stdio. |
 | `gigflow guard` | The privacy check the git hooks run. |
 
 <img src="docs/dashboard-keywords.png" alt="Keyword coverage: required and preferred keywords of a sample posting, each marked covered, supported, or needs confirmation" width="60%">
 
-The keyword table on the review card compares the posting with the base resume before any edit, so a missing skill
-is raised before you approve changes.
+The keyword table on the job page compares the posting with the base resume before any edit, so a missing skill
+is raised before you approve changes. It folds to one line ("4 of 7 on your resume · 1 to confirm"); a keyword to
+confirm also shows under Needs you.
 
 ## Testing
 
-- **540 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
+- **712 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
   test runs only where Chrome and Playwright are installed.
 - **CI** (GitHub Actions, Windows, Python 3.12 and 3.13): the tests, then the public eval suites, which fail the
   build when a threshold in `examples/eval-sample/eval.json` is missed.

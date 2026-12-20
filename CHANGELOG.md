@@ -4,6 +4,26 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Dashboard: clearer queue and job page, and fixes. Approving now applies exactly the ticked changes: one button
+  whose label follows the ticks ("Approve 2 changes", "Approve 1 of 2 changes", "Approve without changes") replaces
+  "Approve all", "Approve ticked" and the hidden "Approve, no changes"; the server skips every unticked change and
+  refuses a page whose change count no longer matches the package (before, "Approve all" applied unticked changes).
+  The bottom bar names the answers that still need you and asks before approving while any are open; typed but
+  unsaved answers raise a warning. One wording map (`gigflow/web/view.py`) names stages everywhere ("Review
+  changes", "Check final PDF", "Check filled form", "Skipped"), sources in plain words ("Approved resume line",
+  "Your profile: salary", "Written by GigFlow", id in a tooltip), the build ("Fits on 1 page · all 27 checks pass")
+  and dropped changes. Queue rows show company, title, a coloured next step, fit and age; the count at the top
+  covers every job that needs you (also a final PDF or a filled form to check); rows are grouped Needs you, In
+  progress, Applied and Archived (collapsed). The job page reads in the order of the work: the job, the step of its
+  stage, Needs you (open answers, keywords to confirm and gaps, each once), keyword coverage folded to a summary, the
+  changes with the page preview after them, the answers; past the review it folds away. A job without a package
+  takes its header from the database, says per stage what comes next and keeps Skip. Answers get an "Edit" link
+  with a one-line or growing field, a live length counter, and open where input is needed. Undo: "Not right: back
+  to review" on the final PDF (new `review.run_back_to_review`: resume.md back to its base, the build set aside in
+  `old-build-<time>\`, approvals cleared) and "Restore to queue" / "Undo" for a skipped job. HTML error pages with
+  "Back to queue" replace raw JSON and plain text; an empty queue says how to start. Status and type tokens for
+  both themes (the Review 2 table now follows dark mode), 44 px tap targets, focus outlines, a labelled token
+  field, copy buttons for commands to run on your computer.
 - Fill: Workday applications (`gigflow/workdayfill.py`). `gigflow fill` opens the job's `/apply/applyManually`
   page directly (no Apply button is clicked) and goes step by step: a sign-in or account page (a password field, a
   "Sign In" or "Create Account" heading, a verification code) stops it before anything is typed, it never creates an
