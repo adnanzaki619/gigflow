@@ -12,8 +12,8 @@ stopping before Submit. You approve each change and click Submit yourself.
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 <p>
-  <img src="docs/dashboard-queue.png" alt="Dashboard queue: five sample jobs, two waiting for review" width="49%">
-  <img src="docs/dashboard-changes.png" alt="Review card: two proposed resume changes with their source ids, one rejected by the checks" width="49%">
+  <img src="docs/dashboard-queue.png" alt="Dashboard queue: made-up jobs grouped by what needs you, each with its next step, fit and age" width="49%">
+  <img src="docs/dashboard-changes.png" alt="Job page: two proposed resume changes, each with its sources in plain words; one change dropped by the checks" width="49%">
 </p>
 
 <sub>Screenshots of the dashboard (`gigflow serve`) on made-up data: the sample persona, kit and postings of
@@ -115,7 +115,7 @@ installed Chrome.
 | `gigflow mcp` | Read-only MCP server on stdio. |
 | `gigflow guard` | The privacy check the git hooks run. |
 
-<img src="docs/dashboard-keywords.png" alt="Keyword coverage: required and preferred keywords of a sample posting, each marked covered, supported, or needs confirmation" width="60%">
+<img src="docs/dashboard-keywords.png" alt="Keyword coverage: required and preferred keywords of a sample posting, each marked covered, supported, or needs confirmation, under a one-line summary" width="60%">
 
 The keyword table on the job page compares the posting with the base resume before any edit, so a missing skill
 is raised before you approve changes. It folds to one line ("4 of 7 on your resume · 1 to confirm"); a keyword to
