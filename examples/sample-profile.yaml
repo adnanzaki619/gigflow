@@ -11,6 +11,7 @@ contact:
   preferred_name: Alex
   email: alex@example.com
   phone: "+1 555 010 0199"
+  phone_type: Mobile          # the device type some forms ask for (Workday); leave it out to answer yourself
   linkedin: https://www.linkedin.com/in/example
   github: https://github.com/example
 

@@ -5,7 +5,7 @@ postal-code ...), its `name`, `id` or `data-automation-id` (split into words: "l
 "legal name section first name"), its `aria-label`, its label, and its placeholder. The first rule that matches
 wins, and the rules are ordered so that a narrower one comes first ("email address" is an email, not an address).
 
-Recognized: first, last and full name, email, phone, LinkedIn, GitHub, website, street address, city, province or
+Recognized: first, last and full name, email, phone (and its device type), LinkedIn, GitHub, website, street address, city, province or
 state, country, postal code, work authorization, sponsorship, "how did you hear", pronouns.
 
 The answer comes from the profile, the same values as the standing answers of `formanswers.py`. Questions whose
@@ -66,6 +66,7 @@ RULES: tuple[Rule, ...] = (
     Rule("full_name", ("name",), r"\b(?:full|legal|your|candidate|applicant) name\b|^name$", never=_NOT_NAME),
     Rule("phone", ("tel", "tel-national"), r"\b(?:phone|mobile|telephone|cell)\b(?: number)?|\btel\b",
          never=r"\b(type|extension|ext|code|device|country|prefix)\b"),
+    Rule("phone_type", (), r"\bphone (?:device )?type\b|\b(?:phone )?device type\b", kinds=CHOICE),
     Rule("linkedin", (), r"\blinked ?in\b"),
     Rule("github", (), r"\bgit ?hub\b"),
     Rule("website", ("url",), r"\b(?:website|web site|portfolio|personal (?:site|url|page)|blog|homepage)\b",
@@ -73,10 +74,11 @@ RULES: tuple[Rule, ...] = (
     Rule("postal_code", ("postal-code",), r"\b(?:postal|zip|post) ?code\b|\bzip\b|\bpostcode\b"),
     Rule("city", ("address-level2",), r"\bcity\b|\btown\b|\bmunicipality\b",
          label=r"^(?:(?:home|current|address) )?(?:city|town)(?: of residence)?$", never=r"\b(country|state|province)\b"),
-    Rule("province", ("address-level1",), r"\b(?:province|state|region|territory)\b",
+    # Workday names the province or state list "countryRegion" (a region of the country), its country list "country".
+    Rule("province", ("address-level1",), r"\b(?:province|state|region|territory)\b|\bcountry ?region\b",
          label=r"^(?:province|state|region|province ?/? ?state|state ?/? ?province|province or state|state or province)"
                r"(?: or territory)?$",
-         never=r"\b(statement|united|country)\b", kinds=CHOICE),
+         never=r"\b(statement|united)\b|\bcountry\b(?! ?region)", kinds=CHOICE),
     Rule("country", ("country", "country-name"), r"\bcountry\b",
          label=r"^country(?: of residence| region|/region| or region)?$",
          never=r"\b(phone|code|dial|citizenship|birth|nationality|passport)\b", kinds=CHOICE),
@@ -144,7 +146,7 @@ def answer(key: str, how: str, f: fa.Field, profile: dict[str, Any], now: dateti
         return fa.Standing(picked, tuple(f"profile:{i}" for i in ids), note=note, flags=(flag,) if flag else ())
 
     contact = lambda k: _get(profile, "contact", k)  # noqa: E731
-    if key in ("first_name", "last_name", "email", "phone", "linkedin", "github"):
+    if key in ("first_name", "last_name", "email", "phone", "phone_type", "linkedin", "github"):
         return value(contact(key), f"contact.{key}")
     if key == "full_name":
         full = contact("full_name") or " ".join(x for x in (contact("first_name"), contact("last_name")) if x)

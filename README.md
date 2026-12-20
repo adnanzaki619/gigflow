@@ -110,7 +110,7 @@ installed Chrome.
 | `gigflow prepare <job>` | Fit, proposals, answers and a preview build in one review package. |
 | `gigflow serve` | Phone-friendly dashboard: the queue, keyword coverage, each change with its sources, the drafted answers, approve / edit / skip. Binds to this PC only; opening it to the home network requires a token. |
 | `gigflow approve <job>` | Applies only the approved changes and builds the final PDF. |
-| `gigflow fill <job>` | After you approve the final page: fills the Greenhouse or Ashby form in your Chrome and stops before Submit. A field the approved answers do not cover is matched without a model by its label, `autocomplete`, `name`, `id`, automation id, `aria-label` or placeholder. A second review card shows what was filled (and by which path) and what is left to you. |
+| `gigflow fill <job>` | After you approve the final page: fills the Greenhouse, Ashby or Workday form in your Chrome and stops before Submit (Workday: step by step up to its review page; it stops at a sign-in or account page and never creates an account or types a password). A field the approved answers do not cover is matched without a model by its label, `autocomplete`, `name`, `id`, automation id, `aria-label` or placeholder. A second review card shows what was filled (and by which path) and what is left to you. |
 | `gigflow eval` | Grounding, retrieval and verdict suites on the public sample set or a private labelled set. |
 | `gigflow mcp` | Read-only MCP server on stdio. |
 | `gigflow guard` | The privacy check the git hooks run. |
@@ -150,15 +150,20 @@ packages, one with three faults planted on purpose. Output of `gigflow eval --da
   so that source reports a refusal. Workable, Recruitee, BambooHR and Rippling are read through the public job lists
   their own careers pages load (no key or token). iCIMS, LinkedIn and Indeed are not searched. Title rules are regular
   expressions; the fit check is the real filter.
-- **The form filler knows two boards:** Greenhouse and Ashby. Other forms, and widgets it does not know, are left to
-  you.
+- **The form filler knows three boards:** Greenhouse, Ashby and Workday. Other forms, and widgets it does not know,
+  are left to you. Workday is built and tested against saved, made-up pages shaped like myworkdayjobs.com (and those
+  pages in Chrome), not against a live tenant: a real Workday application needs an account, which the filler never
+  creates. Untested live: the "apply manually" route on every tenant, Workday's own list widgets and multi-select
+  prompts, repeatable sections (work history, education: left to you), and how a tenant reacts to "Save and
+  Continue". On a live form it will usually stop early (a required "How did you hear", a consent box, a resume
+  upload): it stops on that step and leaves the browser open for you.
 - **Single user, Windows.** The resume build calls PowerShell tools that are not in this repository, and the
   dashboard is meant for a home network, not the internet.
 
 ## Layout
 
 ```
-gigflow/     the package: cli, sources, discover, liveness, fit, rag, propose, formanswers, review, fill, mcpserver, web/, evals/
+gigflow/     the package: cli, sources, discover, pay, liveness, fit, rag, propose, formanswers, fieldmap, review, fill, workdayfill, formscan, mcpserver, web/, evals/
 examples/    sample profile, sample discovery file, the made-up eval set
 docs/        README images
 hooks/       git hooks of the privacy guard

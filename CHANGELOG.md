@@ -4,6 +4,18 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Fill: Workday applications (`gigflow/workdayfill.py`). `gigflow fill` opens the job's `/apply/applyManually`
+  page directly (no Apply button is clicked) and goes step by step: a sign-in or account page (a password field, a
+  "Sign In" or "Create Account" heading, a verification code) stops it before anything is typed, it never creates an
+  account or types a password; each step is filled with the rules of the other boards (approved answers, standing
+  answers, the rule table); a required field left for him keeps it on that step; otherwise it clicks only a button
+  that says "Save and Continue", "Next" or "Continue" (a second guard besides the submit guard) and stops on the
+  review page, whose Submit is his click. Approval rules are those of `gigflow fill` (`--dry-run` works without a
+  saved form: the profile's rules fill what they can). review2.json gains `steps` (name, fields filled, outcome) and
+  one screenshot per step. The page scan reads listbox buttons (Workday "Select One"), the buttons and the active
+  step. The rule table also knows the phone device type (`contact.phone_type` in the profile) and Workday's
+  `countryRegion` (the province or state). Read-back after filling now covers only the fields of the current step.
+  Tested on saved, made-up Workday pages (also in Chrome); not tested against a live tenant (it needs an account).
 - Forms: a rule table for common fields (`gigflow/fieldmap.py`), no model call. It recognizes first, last and full
   name, email, phone, LinkedIn, GitHub, website, street address, city, province or state, country, postal code, work
   authorization, sponsorship, "how did you hear" and pronouns by the `autocomplete` token, then `name`, `id`,

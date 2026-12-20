@@ -14,7 +14,8 @@ lists for him, without touching them:
 After filling it reads every field back, takes full-page screenshots and writes `review2.json` into the private
 data folder (`review2\\<job>\\`). The browser stays open for him unless told to close.
 
-Boards: Greenhouse and Ashby (public forms, no sign-in). Other boards are refused.
+Boards: Greenhouse and Ashby (public forms, no sign-in), and Workday step by step up to its review page
+(`workdayfill.py`; it stops at a sign-in or account wall). Other boards are refused.
 """
 
 from __future__ import annotations
@@ -55,6 +56,10 @@ def form_target(url: str, board_hint: str = "") -> tuple[str, str]:
 
     `board_hint` is the board line of form.json, for example "Greenhouse (samsara)", when the link is a company page
     with gh_jid=."""
+    from . import workdayfill
+
+    if workdayfill.is_workday(url):
+        return "workday", workdayfill.apply_url(url)
     if m := _ASHBY.search(url):
         return "ashby", f"https://jobs.ashbyhq.com/{m.group(1)}/{m.group(2)}/application"
     gh_board, gh_id = "", ""
@@ -69,8 +74,8 @@ def form_target(url: str, board_hint: str = "") -> tuple[str, str]:
             gh_board = h.group(1)
     if gh_board and gh_id.isdigit():
         return "greenhouse", f"https://job-boards.greenhouse.io/embed/job_app?for={gh_board}&token={gh_id}"
-    raise FillError("The form filler knows Greenhouse and Ashby forms only; this link is neither (or the board name "
-                    "is unknown): fill this form by hand.")
+    raise FillError("The form filler knows Greenhouse, Ashby and Workday forms only; this link is none of them (or the "
+                    "board name is unknown): fill this form by hand.")
 
 
 # --- what to fill -----------------------------------------------------------------------------------
@@ -222,6 +227,21 @@ SCAN_JS = r"""
                 value: chosen ? txt(chosen) : '', maxlength: 0});
     }
   }
+  // Listbox buttons (Workday "Select One"): a button that opens a list of options.
+  for (const b of document.querySelectorAll('button[aria-haspopup="listbox"]')) {
+    if (!vis(b)) continue;
+    const label = labelOf(b) || upLabel(b);
+    const shown = txt(b);
+    out.push({key: key(b), label: label.replace(/\s*Select One\s*/i, ' ').replace(/\s+Required$/i, ' *').trim(),
+              tag: 'button', type: 'listbutton', required: b.getAttribute('aria-required') === 'true' || /\*|Required$/.test(label),
+              options: [], value: /^select one$/i.test(shown) ? '' : shown, maxlength: 0, ...attrsOf(b)});
+  }
+  const buttons = [...document.querySelectorAll('button, input[type=submit], a[role=button]')].filter(vis)
+    .filter(b => b.getAttribute('aria-haspopup') !== 'listbox')
+    .map(b => ({key: key(b), text: txt(b) || b.value || '', type: (b.getAttribute('type') || '').toLowerCase(),
+                automation: b.getAttribute('data-automation-id') || ''}));
+  const active = document.querySelector('[data-automation-id="progressBarActiveStep"]');
+  const headings = [...document.querySelectorAll('h1, h2, h3')].filter(vis).map(txt).filter(t => t);
   const blockers = [];
   if ([...document.querySelectorAll('input[type=password]')].some(vis)) blockers.push(['password', 'a password field']);
   for (const f of document.querySelectorAll('iframe')) {
@@ -238,7 +258,8 @@ SCAN_JS = r"""
   const submits = [...document.querySelectorAll('button, input[type=submit]')].filter(b => vis(b) &&
      ((b.getAttribute('type') || '').toLowerCase() === 'submit' || /^(submit|apply|send)/i.test(txt(b) || b.value || '')))
      .map(b => txt(b) || b.value || 'Submit');
-  return {fields: out, blockers, submits, url: location.href, title: document.title};
+  return {fields: out, blockers, submits, buttons, headings, step: active ? txt(active) : '', url: location.href,
+          title: document.title};
 }
 """
 
@@ -313,6 +334,20 @@ class PlaywrightPage(Page):
     def escape(self) -> None:
         self.page.keyboard.press("Escape")
 
+    def next_step(self, key: str) -> None:
+        """Workday: the one click that moves to the next step, only on a 'Save and Continue' / 'Next' button."""
+        from .workdayfill import check_next
+
+        loc = self._loc(key)
+        type_, text = loc.evaluate("b => [b.getAttribute('type') || '', (b.innerText || b.value || '').trim()]")
+        check_next(text, type_)
+        loc.click(timeout=TIMEOUT)
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=15000)
+        except Exception:  # noqa: BLE001 - a page that keeps a connection open is fine
+            pass
+        self.page.wait_for_timeout(1500)
+
     def screenshot(self, path: Path) -> None:
         self.page.screenshot(path=str(path), full_page=True)
 
@@ -356,6 +391,7 @@ class Review2:
     screenshots: list[str] = field(default_factory=list)
     submitted: bool = False
     paths: dict[str, int] = field(default_factory=dict)  # fields filled per path: approved, standing, rules, bank
+    steps: list[dict[str, Any]] = field(default_factory=list)  # Workday: one entry per step (name, filled, outcome)
 
     def count_paths(self) -> dict[str, int]:
         self.paths = {}
@@ -388,7 +424,7 @@ def _scan_kind(q: dict[str, Any]) -> str:
         return "file"
     if t in ("textarea",):
         return "long"
-    if t in ("select", "select-one", "combobox", "radio"):
+    if t in ("select", "select-one", "combobox", "radio", "listbutton"):
         return "select"
     if t == "checkbox" and q.get("tag") == "group":
         return "multiselect"
@@ -435,6 +471,7 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
     if any(k in ("password", "account", "code") for k, _ in scan.get("blockers", [])):
         return review  # a sign-in wall, an account or a code: nothing is filled
     review.submit = " / ".join(dict.fromkeys(scan.get("submits", []))) or "Submit"
+    first = len(review.fields)  # a multi-step form (Workday) calls this once per step: read back this step only
     for q in scan.get("fields", []):
         label = re.sub(r"\s*\*\s*$", "", q.get("label") or "").strip()
         kind = _scan_kind(q)
@@ -500,7 +537,7 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
     after = {}
     for q in page.scan().get("fields", []):
         after[q.get("key") or (q.get("options") or [{}])[0].get("key", "")] = q
-    for res in review.fields:
+    for res in review.fields[first:]:
         q = after.get(res.ref)
         res.actual = q.get("value", "") if q else res.actual
         if res.status == "filled" and not (_same(res.expected, res.actual, res.kind)
@@ -569,6 +606,15 @@ def _act(page: Page, q: dict[str, Any], kind: str, value: str, options: list[str
             raise FillError(f"no option says '{value}'" + (f" (options: {', '.join(found[:6])})" if found else ""))
         page.combobox_choose(key, option)
         return option
+    if t == "listbutton":  # a button that opens a list (Workday "Select One"): open it, read the options, pick one
+        found = page.combobox_options(key, "")
+        option = _choose(found, value) or next((o for o in found if o.lower() == value.lower()), "")
+        if not option:
+            if hasattr(page, "escape"):
+                page.escape()
+            raise FillError(f"no option says '{value}'" + (f" (options: {', '.join(found[:6])})" if found else ""))
+        page.combobox_choose(key, option)
+        return option
     if t in ("radio", "yesno"):
         option = _choose(options, value)
         if not option:
@@ -627,6 +673,8 @@ def prepare_plan(conn: sqlite3.Connection, folder: Path, app_id: str, profile: d
     board, page_url = form_target(url, form.board if form else "")
     pdfs = sorted(folder.glob("*.pdf"))
     pdf = str(pdfs[0]) if pdfs else ""
+    if dry_run and board == "workday" and (form is None or not form.fields):
+        return board, page_url, pdf, {}  # a Workday form is read only after sign-in: the profile's rules fill it
     if dry_run:
         if form is None or not form.fields:  # read it now (the form tool of the workspace; no model call)
             root = folder.parent.parent.parent
@@ -659,10 +707,22 @@ def run_fill(conn: sqlite3.Connection, data_dir: Path, folder: Path, app_id: str
     for old in out.glob("page-*.png"):
         old.unlink()
     with (open_page or open_browser)(data_dir, page_url, headless=headless, keep_open=keep_open, log=log) as page:
-        fill_form(page, plan, profile, now, review)
-        shot = out / "page-1.png"
-        page.screenshot(shot)
-        review.screenshots.append(str(shot))
+        if board == "workday":
+            from .workdayfill import fill_workday
+
+            def shot(n: int) -> None:
+                path = out / f"page-{n}.png"
+                page.screenshot(path)
+                review.screenshots.append(str(path))
+
+            fill_workday(page, plan, profile, now, review, shot=shot)
+            for s in review.steps:
+                log(f"step '{s['step']}': {s['filled']} filled, {s['outcome']}")
+        else:
+            fill_form(page, plan, profile, now, review)
+            shot_path = out / "page-1.png"
+            page.screenshot(shot_path)
+            review.screenshots.append(str(shot_path))
         path = save_review(data_dir, review)
         known = conn.execute("SELECT 1 FROM applications WHERE id = ?", (app_id,)).fetchone()
         with conn:

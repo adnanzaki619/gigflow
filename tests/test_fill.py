@@ -32,7 +32,7 @@ def test_form_target(url, hint, expected):
 
 def test_other_boards_are_refused():
     for url in ("https://careers-x.icims.com/jobs/1/a/job", "https://www.example.com/careers/roles/77?gh_jid=77"):
-        with pytest.raises(fill.FillError, match="Greenhouse and Ashby"):
+        with pytest.raises(fill.FillError, match="Greenhouse, Ashby and Workday"):
             fill.form_target(url)
 
 

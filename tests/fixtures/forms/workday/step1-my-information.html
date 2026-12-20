@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Northwind Outfitters Careers</title></head><body>
+<!-- A made-up Workday-style page (Northwind Outfitters is invented): the data-automation-id names and widgets of a
+     myworkdayjobs.com application. A listbox button lists its options in data-options (the real list opens on click). -->
+<header><button data-automation-id="settingsButton">Settings</button></header>
+<main><ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep">My Information</li><li>My Experience</li><li>Application Questions</li><li>Voluntary Disclosures</li><li>Review</li></ol>
+<h2>My Information</h2>
+<button id="src" aria-haspopup="listbox" aria-label="How Did You Hear About Us? Select One Required" aria-required="true" data-automation-id="sourceDropdown" data-options="Company Website|LinkedIn|Job Board">Select One</button>
+<fieldset data-automation-id="previousWorker"><legend>Have you previously worked for Northwind Outfitters?*</legend>
+  <label><input type="radio" name="candidateIsPreviousWorker" value="true" required> Yes</label>
+  <label><input type="radio" name="candidateIsPreviousWorker" value="false"> No</label></fieldset>
+<label for="country">Country*</label><button id="country" aria-haspopup="listbox" aria-required="true" data-automation-id="countryDropdown" data-options="Canada|United States">Canada</button>
+<label for="fn">Given Name(s)*</label><input id="fn" data-automation-id="legalNameSection_firstName" required>
+<label for="ln">Family Name*</label><input id="ln" data-automation-id="legalNameSection_lastName" required>
+<label for="a1">Address Line 1*</label><input id="a1" data-automation-id="addressSection_addressLine1" required>
+<label for="ci">City*</label><input id="ci" data-automation-id="addressSection_city" required>
+<label for="rg">Province or Territory*</label><button id="rg" aria-haspopup="listbox" aria-required="true" data-automation-id="addressSection_countryRegion" data-options="Alberta|Ontario|Quebec">Select One</button>
+<label for="pc">Postal Code*</label><input id="pc" data-automation-id="addressSection_postalCode" required>
+<label for="dt">Phone Device Type*</label><button id="dt" aria-haspopup="listbox" aria-required="true" data-automation-id="phone-device-type" data-options="Mobile|Home|Work">Select One</button>
+<label for="cc">Country Phone Code</label><button id="cc" aria-haspopup="listbox" data-automation-id="countryPhoneCode" data-options="Canada (+1)|United States of America (+1)">Canada (+1)</button>
+<label for="ph">Phone Number*</label><input id="ph" data-automation-id="phone-number" required>
+<footer><button data-automation-id="pageFooterBackButton">Back</button><button data-automation-id="pageFooterNextButton">Save and Continue</button></footer></main><script>
+// Stands in for Workday's own script: a listbox button opens its options (role=option); the footer button is marked.
+for (const b of document.querySelectorAll('button[aria-haspopup="listbox"]')) {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('[role=listbox]').forEach(x => x.remove());
+    const ul = document.createElement('ul'); ul.setAttribute('role', 'listbox'); ul.id = b.id + '-list';
+    b.setAttribute('aria-controls', ul.id);
+    for (const o of (b.dataset.options || '').split('|')) {
+      const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = o;
+      li.addEventListener('click', () => { b.textContent = o; ul.remove(); }); ul.appendChild(li);
+    }
+    b.after(ul);
+  });
+}
+const next = document.querySelector('[data-automation-id="pageFooterNextButton"]');
+if (next) next.addEventListener('click', () => { document.body.dataset.clicked = next.textContent; });
+</script>
+</body></html>

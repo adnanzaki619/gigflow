@@ -26,9 +26,11 @@ FORMS = Path(__file__).parent / "fixtures" / "forms"
     (Attrs(automation="addressSection_city"), "text", ("city", "automation")),
     (Attrs(automation="addressSection_addressLine1"), "text", ("address", "automation")),
     (Attrs(automation="addressSection_postalCode"), "text", ("postal_code", "automation")),
-    (Attrs(automation="addressSection_countryRegion"), "select", ("country", "automation")),
+    (Attrs(automation="addressSection_countryRegion"), "select", ("province", "automation")),  # Workday's province
+    (Attrs(automation="countryDropdown"), "select", ("country", "automation")),
+    (Attrs(label="Country/Region"), "select", ("country", "label")),
+    (Attrs(automation="phone-device-type"), "select", ("phone_type", "automation")),
     (Attrs(automation="phone-number"), "text", ("phone", "automation")),
-    (Attrs(automation="phone-device-type"), "select", None),
     (Attrs(automation="countryPhoneCode"), "select", None),
     (Attrs(name="job_application[first_name]"), "text", ("first_name", "name")),
     (Attrs(name="question_123456", label="Phone"), "text", ("phone", "label")),  # a numbered id says nothing

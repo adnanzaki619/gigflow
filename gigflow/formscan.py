@@ -2,6 +2,8 @@
 
 For tests on recorded pages (made-up companies) and for a quick look at a saved page. It knows plain HTML only:
 no script runs, no style hides anything (except `hidden`, `type=hidden`, `aria-hidden` and inline `display:none`).
+A listbox button (Workday "Select One") shows its options only when clicked; a recorded fixture lists them in a
+`data-options="A|B"` attribute, given as `popup`.
 """
 
 from __future__ import annotations
@@ -155,6 +157,16 @@ def scan_html(page: str) -> dict[str, Any]:
         fields.append({"key": key, "label": label, "tag": el.tag, "type": type_, "required": required,
                        "options": options, "value": value, "maxlength": int(el.attrs.get("maxlength") or 0),
                        "accept": el.attrs.get("accept", ""), **_attrs(el)})
+    for b in root.walk():  # listbox buttons (Workday "Select One")
+        if b.tag != "button" or b.attrs.get("aria-haspopup") != "listbox" or b.hidden():
+            continue
+        n += 1
+        label = _label(b, root, by_id)
+        shown = b.text()
+        fields.append({"key": f"k{n}", "label": re.sub(r"\s+Required$", " *", re.sub(r"\s*Select One\s*", " ", label).strip()), "tag": "button",
+                       "type": "listbutton", "required": b.attrs.get("aria-required") == "true" or "*" in label,
+                       "options": [], "value": "" if shown.lower() == "select one" else shown, "maxlength": 0,
+                       "popup": [x for x in b.attrs.get("data-options", "").split("|") if x], **_attrs(b)})
     body = root.text()[:20000]
     blockers: list[list[str]] = []
     if any(x.tag == "input" and (x.attrs.get("type") or "").lower() == "password" and not x.hidden() for x in root.walk()):
@@ -163,12 +175,16 @@ def scan_html(page: str) -> dict[str, Any]:
         blockers.append(["account", "the site asks to create an account"])
     if re.search(r"(?i)verification code|one-time (pass)?code|enter the code we sent", body):
         blockers.append(["code", "a verification code"])
-    buttons = [{"text": b.text() or b.attrs.get("value", ""), "type": (b.attrs.get("type") or "").lower(),
-                "automation": b.attrs.get("data-automation-id", "")}
-               for b in root.walk() if b.tag in ("button",) or (b.tag == "input" and (b.attrs.get("type") or "") == "submit")
-               if not b.hidden()]
+    buttons = []
+    for b in root.walk():
+        if (b.tag == "button" and b.attrs.get("aria-haspopup") != "listbox" or b.tag == "input"
+                and (b.attrs.get("type") or "") == "submit") and not b.hidden():
+            n += 1
+            buttons.append({"key": f"k{n}", "text": b.text() or b.attrs.get("value", ""),
+                            "type": (b.attrs.get("type") or "").lower(), "automation": b.attrs.get("data-automation-id", "")})
     submits = [b["text"] or "Submit" for b in buttons
                if b["type"] == "submit" or re.match(r"(?i)(submit|apply|send)", b["text"] or "")]
     headings = [h.text() for h in root.walk() if h.tag in ("h1", "h2", "h3") and h.text() and not h.hidden()]
+    active = next((x.text() for x in root.walk() if x.attrs.get("data-automation-id") == "progressBarActiveStep"), "")
     return {"fields": fields, "blockers": blockers, "submits": submits, "buttons": buttons, "headings": headings,
-            "url": "", "title": next((t.text() for t in root.walk() if t.tag == "title"), "")}
+            "step": active, "url": "", "title": next((t.text() for t in root.walk() if t.tag == "title"), "")}
