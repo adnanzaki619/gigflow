@@ -112,14 +112,20 @@ def tracked_files() -> list[tuple[str, str]]:
     return [(n, Path(n).read_text(encoding="utf-8", errors="replace")) for n in filter(None, names) if Path(n).is_file()]
 
 
-def run(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="gigflow guard", description=__doc__)
+def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--staged", action="store_true", help="scan the staged files (pre-commit)")
     parser.add_argument("--all", action="store_true", help="scan all tracked files")
     parser.add_argument("--message-file", type=Path, help="scan a commit message file (commit-msg)")
     parser.add_argument("paths", nargs="*", type=Path, help="scan these files")
-    args = parser.parse_args(argv)
 
+
+def run(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="gigflow guard", description=__doc__)
+    add_arguments(parser)
+    return check(parser.parse_args(argv))
+
+
+def check(args: argparse.Namespace) -> int:
     try:
         settings = load_settings()
     except ConfigError as e:

@@ -437,8 +437,7 @@ def _prepare(a: argparse.Namespace, by_hand: bool = False, label: str = "prepare
     print(f"wrote: {_rel(result.review_md, s)}")
     for line in result.messages:
         print(f"note: {line}")
-    _next("gigflow serve   (Review changes on the job's page), or",
-          f"gigflow job approve {job_id} --changes 1,3")
+    _next(*joblist.approval_steps(job_id))
     return 0 if b is None or b.ready else 2
 
 
@@ -497,6 +496,9 @@ def cmd_fill(a: argparse.Namespace) -> int:
     for f in wrong:
         print(f"differs: {f.label[:60]}: {f.why}")
     print(f"wrote: {_rel(path, s)}")
+    if result.dry_run:
+        _next("Review the test results and close the test form.")
+        return 0
     _next("gigflow serve   (Check filled form), click Submit yourself in Chrome, then:",
           f"gigflow job applied {a.job_id}")
     return 0
@@ -747,7 +749,7 @@ def b_init(s):
                    help="the workspace with the kit and job folders (default: the configured one, or <data>/workspace "
                         "with the made-up sample kit)")
     s.add_argument("--config", type=Path, help="settings file to write (default: GIGFLOW_CONFIG or ~/.gigflow.toml)")
-    s.add_argument("--force", action="store_true", help="change settings that the file already sets to other folders")
+    s.add_argument("--force", action="store_true", help="replace existing settings only for explicit --data or --workspace paths")
 
 
 def b_doctor(s):
@@ -821,7 +823,7 @@ def b_approve(s):
 def b_fill(s):
     _job_arg(s)
     s.add_argument("--dry-run", action="store_true",
-                   help="any stage, standing and bank answers only (unapproved drafts stay empty); for a test")
+                   help="test with standing and bank answers only. Workday dry runs stop before opening Chrome")
     s.add_argument("--close", action="store_true",
                    help="close the browser after the screenshots (default: it stays open for you)")
     s.add_argument("--headless", action="store_true", help="no browser window (tests)")
@@ -916,8 +918,8 @@ def b_hooks(s):
     s.add_argument("--uninstall", action="store_true", help="remove the gigflow hooks (other hooks are left alone)")
 
 
-def b_guard(s):
-    s.add_argument("args", nargs=argparse.REMAINDER, help="--staged, --all, --message-file FILE or paths (see --help)")
+def cmd_guard(a: argparse.Namespace) -> int:
+    return guard.check(a)
 
 
 # name, group, help, builder, fn, example. Group None = top level.
@@ -965,7 +967,7 @@ COMMANDS = (
     ("mcp", "dev", "read-only MCP server on stdio over the kit, answer bank, tracker and packages (no model call)",
      b_mcp, "cmd_mcp", "gigflow dev mcp"),
     ("guard", "dev", "the privacy check the git hooks run (no model call)",
-     b_guard, None, "gigflow dev guard --all"),
+     guard.add_arguments, "cmd_guard", "gigflow dev guard --all"),
     ("install-hooks", "dev", "install the privacy guard git hooks (no model call)",
      b_hooks, "cmd_install_hooks", "gigflow dev install-hooks --dry-run"),
 )
@@ -1042,10 +1044,6 @@ def _resolve_job(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    # The guard parses its own options (the git hooks call it): `gigflow guard ...` and `gigflow dev guard ...`.
-    for prefix in (["guard"], ["dev", "guard"]):
-        if argv[:len(prefix)] == prefix:
-            sys.exit(guard.run(argv[len(prefix):]))
     args = build_parser().parse_args(argv)
     try:
         _resolve_job(args)

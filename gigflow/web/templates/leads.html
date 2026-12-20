@@ -67,6 +67,7 @@
       {%- if l.kind_label %}<span>{{ l.kind_label }}</span>{% endif -%}
     </div>
     {% if l.fit_reason %}<p class="why" title="{{ l.fit_reason }}">{{ l.fit_reason }}</p>{% endif %}
+    {% if l.blockers %}<div class="callout warn">{{ l.blockers }}</div>{% endif %}
     <div class="lead-actions">
       <a class="btn small" href="/leads/{{ l.id }}/prepare">Prepare this one<span class="visually-hidden">: {{ l.company }}, {{ l.title }}</span></a>
       {% if l.link %}<a class="btn ghost" href="{{ l.link }}" target="_blank" rel="noopener noreferrer">Open the posting<span class="visually-hidden"> of {{ l.company }} (opens in a new tab)</span></a>{% endif %}

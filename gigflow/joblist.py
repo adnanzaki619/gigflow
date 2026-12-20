@@ -88,6 +88,11 @@ def print_jobs(s: Settings, jobs_dir: Path | None = None, show_all: bool = False
     return 0
 
 
+def approval_steps(job_id: str) -> list[str]:
+    return ["gigflow serve   (Review changes on the job's page), or",
+            f"gigflow job approve {job_id} --changes <numbers>   (choose reviewed changes, separated by commas)"]
+
+
 def next_step(s: Settings, job_id: str, jobs_dir: Path | None = None) -> tuple[str, list[str]]:
     """(where the job stands, the commands to run next)."""
     jobs = jobs_dir_of(s, jobs_dir)
@@ -109,11 +114,10 @@ def next_step(s: Settings, job_id: str, jobs_dir: Path | None = None) -> tuple[s
         return where, cmds
     if stage == "proposal sent":
         if row.get("has_package"):
-            return where, ["gigflow serve   (Review changes on the job's page), or",
-                           f"gigflow job approve {job_id} --changes 1,3   (the numbers of the changes you accept)"]
+            return where, approval_steps(job_id)
         return where, [f"gigflow job prepare {job_id}"]
     if stage == "proposal approved":
-        return where, [f"gigflow job approve {job_id}   (builds the final PDF)"]
+        return where, ["gigflow serve   (Check the PDF build status on the job's page)"]
     if stage == "pdf sent":
         return where, ["gigflow serve   (Check final PDF on the job's page)"]
     if stage == "pdf approved":

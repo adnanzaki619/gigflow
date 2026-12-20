@@ -55,6 +55,7 @@
   <a href="/job/{{ app_id }}/f/final-page" aria-label="Open the picture of the final page at full size"><img class="page" src="/job/{{ app_id }}/f/final-page" alt="Picture of the final resume page" width="850"></a>
   {% if c.files.final_pdf %}<a class="btn" href="/job/{{ app_id }}/f/final-pdf">Open the final PDF</a>{% endif %}
   <form method="post" action="/job/{{ app_id }}/pdf-ok" class="stack">
+    <input type="hidden" name="version" value="{{ c.pdf_version }}">
     <button class="btn primary" type="submit">The page is right: approve the PDF</button>
   </form>
   <form method="post" action="/job/{{ app_id }}/back-to-review" class="stack"
@@ -164,7 +165,7 @@
   <details class="sub" id="outcome"><summary>{{ 'Record an outcome' if c.live_stage == 'applied' else 'Change the outcome' }}</summary>
     <form method="post" action="/job/{{ app_id }}/outcome" class="stack">
       <label class="field"><span class="eyebrow">On</span>
-        <input type="date" name="on" value="{{ c.today }}" max="{{ c.today }}"></label>
+        <input type="date" name="on" value="{{ c.today }}"{% if c.applied_on %} min="{{ c.applied_on }}"{% endif %} max="{{ c.today }}"></label>
       <div class="choices" role="group" aria-label="Outcome">
         {% for key in ('interview', 'offer', 'rejected', 'withdrawn', 'applied') %}{% if key != c.live_stage %}
         <button class="btn" type="submit" name="outcome" value="{{ key }}">{{ outcome_labels[key] }}</button>
@@ -370,6 +371,7 @@
 <form id="approve" method="post" action="/job/{{ app_id }}/approve" data-busy="Building the PDF. This takes up to a minute."
   {% if needs %}data-confirm="{{ needs_text }}. The form will be filled without {{ 'it' if needs == 1 else 'them' }}. Approve anyway?"{% endif %}>
   <input type="hidden" name="offered" value="{{ total }}">
+  <input type="hidden" name="version" value="{{ c.approval_version }}">
 </form>
 <div class="bar">
   {% if needs %}<a class="bar-note" href="#answer-{{ c.open_answers[0].n }}">{{ needs_text }}</a>{% endif %}

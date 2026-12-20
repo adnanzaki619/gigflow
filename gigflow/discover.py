@@ -305,12 +305,20 @@ def _neg_day(day: str) -> int:
         return 0
 
 
+MISSING_TEXT = "text of the post not read"
+
+
 def save_lead(conn: sqlite3.Connection, lead: Lead, today: str) -> None:
     f, v = lead.found, lead.verdict
     stage = "handled" if lead.handled else ("kept" if v.keep else "dropped")
     reason = (lead.handled if lead.handled.startswith(DISMISSED) else f"in the tracker or database: {lead.handled}") \
         if lead.handled else v.reason
     r = v.pay_range
+    # Older runs could score a title alone. Invalidate those scores before replacing their warning.
+    if f.source in ("workday", "rippling"):
+        conn.execute("""UPDATE leads SET fit='', variant='', fit_reason=''
+                        WHERE key=? AND fit!='' AND (? OR instr(blockers, ?) > 0)""",
+                     (f.key, bool(f.text_missing), MISSING_TEXT))
     conn.execute(
         """INSERT INTO leads (key, source, board, company, title, url, location, remote_rule, level, posted, kind,
              fit, variant, fit_reason, blockers, stage, reason, first_seen, last_seen, pay, pay_top)
@@ -482,8 +490,7 @@ def run(
                 if note and lead.kept:
                     lead.blockers.append(note)
                 if found.text_missing and lead.kept:
-                    lead.blockers.append("text of the post not read (the site refused or failed): judged on the title "
-                                         "and place only, check the post")
+                    lead.blockers.append(f"{MISSING_TEXT}: judged on the title and place only, check the post")
                 leads.append(lead)
             with conn:
                 for lead in leads[-len(keys):] if keys else []:
@@ -515,7 +522,8 @@ def run(
                 result.fit_reused += 1
     limit = config.fit_limit if fit_limit is None else fit_limit
     if fit_fn is not None:
-        for lead in sorted((l for l in kept if not l.fit and not l.prepass), key=Lead.prescore)[: max(0, limit)]:
+        pending = (l for l in kept if not l.fit and not l.prepass and not l.found.text_missing)
+        for lead in sorted(pending, key=Lead.prescore)[: max(0, limit)]:
             progress(f"fit check: {lead.found.company}, {lead.found.title}")
             try:
                 fit, variant, reason, eligible, why = fit_fn(lead.found)
@@ -545,6 +553,8 @@ def check_liveness(conn: sqlite3.Connection, fetcher: sources.Fetcher, config: C
         if alive is None:
             unchecked += 1
             lead.blockers.append(f"still open? not checked ({how})")
+            with conn:
+                conn.execute("UPDATE leads SET blockers = ? WHERE key = ?", ("; ".join(lead.blockers), lead.found.key))
         elif not alive:
             expired += 1
             lead.verdict = filters.Verdict(False, liveness.EXPIRED, lead.verdict.kind)

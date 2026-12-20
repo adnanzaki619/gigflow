@@ -445,6 +445,7 @@ def workday(fetcher: Fetcher, url: str, company: str = "", search: Iterable[str]
     listed: dict[str, dict] = {}
     for term in list(search) or [""]:
         total = 0
+        paths: set[str] = set()
         for n in range(WORKDAY_MAX_PAGES):
             try:
                 data = fetcher.json(f"{api}/jobs", {"appliedFacets": {}, "limit": WORKDAY_PAGE, "offset": n * WORKDAY_PAGE,
@@ -457,14 +458,31 @@ def workday(fetcher: Fetcher, url: str, company: str = "", search: Iterable[str]
                 if isinstance(e, Refused):
                     refused = str(e)
                 break
-            posts = [p for p in data.get("jobPostings") or [] if isinstance(p, dict) and p.get("externalPath")]
-            total = int(data.get("total") or 0) if n == 0 else total
+            rows = data.get("jobPostings") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                complete = False
+                partial = "the list has no readable jobPostings array"
+                break
+            if n == 0:  # later pages can report zero even when they contain posts
+                value = str(data.get("total"))
+                total = int(value) if value.isdecimal() else -1
+            posts = [p for p in rows if isinstance(p, dict) and isinstance(p.get("externalPath"), str)
+                     and p["externalPath"].strip()]
             for p in posts:
+                paths.add(p["externalPath"])
                 listed.setdefault(p["externalPath"], p)
+            if len(posts) != len(rows) or total < 0:
+                complete = False
+                partial = "the list has missing paths or no valid total"
+                break
             if len(posts) < WORKDAY_PAGE or (n + 1) * WORKDAY_PAGE >= total:
+                if len(paths) != total:
+                    complete = False
+                    partial = f"the list returned {len(paths)} distinct post(s), expected {total}"
                 break
         else:
             complete = False
+            partial = "the list reached the page limit"
         if refused:
             break
     out = []
@@ -477,13 +495,18 @@ def workday(fetcher: Fetcher, url: str, company: str = "", search: Iterable[str]
         found = Found("workday", f"{host}/{site}", job_id, company or tenant, " ".join(str(p.get("title") or "").split()),
                       f"https://{host}/{site}{path}", (place,) if place and not re.fullmatch(r"\d+ Locations", place) else (),
                       _says_remote([place]), _posted_ago(str(p.get("postedOn") or ""), today))
-        if (want is None or want(found.title)) and details < WORKDAY_MAX_DETAILS:
+        if want is None or want(found.title):
             details += 1
             if refused:
                 found.text_missing = f"not asked for: the site refused an earlier request ({refused})"
+            elif details > WORKDAY_MAX_DETAILS:
+                found.text_missing = "not asked for: the post page limit was reached"
             else:
                 try:
-                    info = (fetcher.json(f"{api}{path}") or {}).get("jobPostingInfo") or {}
+                    detail = fetcher.json(f"{api}{path}")
+                    info = detail.get("jobPostingInfo") if isinstance(detail, dict) else None
+                    if not isinstance(info, dict):
+                        raise FetchError("unreadable Workday jobPostingInfo")
                     places = [str(info.get("location") or "")] + [str(x) for x in info.get("additionalLocations") or []]
                     found.locations = tuple(x for x in places if x) or found.locations
                     found.remote = _says_remote(found.locations) or "remote" in str(info.get("remoteType") or "").lower()
@@ -494,6 +517,8 @@ def workday(fetcher: Fetcher, url: str, company: str = "", search: Iterable[str]
                     found.expires = iso_day(info.get("endDate"))
                     if info.get("canApply") is False or info.get("posted") is False:
                         found.closed = "Workday: the post no longer takes applications"
+                    elif not found.text:
+                        found.text_missing = "no job description on the post page"
                 except Gone:
                     found.closed = "Workday job page: 404"
                 except Refused as e:
@@ -630,6 +655,7 @@ def rippling(fetcher: Fetcher, board: str, company: str = "", want: Callable[[st
     data = fetcher.json(base)
     items = data if isinstance(data, list) else (data or {}).get("items") or (data or {}).get("jobs") or []
     out = []
+    refused = ""
     for job in items:
         if not isinstance(job, dict) or not job.get("uuid"):
             continue
@@ -638,11 +664,18 @@ def rippling(fetcher: Fetcher, board: str, company: str = "", want: Callable[[st
         found = Found("rippling", board, str(job["uuid"]), company or board, " ".join(str(job.get("name") or "").split()),
                       job.get("url") or f"https://ats.rippling.com/{board}/jobs/{job['uuid']}",
                       (place,) if place else (), _says_remote([place]))
-        if want is None or want(found.title):
+        wanted = want is None or want(found.title)
+        if refused and wanted:
+            found.text_missing = f"not asked for: the site refused an earlier request ({refused})"
+        elif wanted:
             try:
-                detail = fetcher.json(f"{base}/{urllib.parse.quote(str(job['uuid']))}") or {}
+                detail = fetcher.json(f"{base}/{urllib.parse.quote(str(job['uuid']))}")
+                if not isinstance(detail, dict):
+                    raise FetchError("unreadable Rippling detail")
                 text = detail.get("description") if isinstance(detail.get("description"), dict) else {}
                 found.text = "\n\n".join(html_to_text(html.unescape(str(text.get(k) or ""))) for k in ("role", "company")).strip()
+                if not found.text:
+                    found.text_missing = "no job description on the post page"
                 pay = [p for p in detail.get("payRangeDetails") or [] if isinstance(p, dict)]
                 if pay:
                     band = "; ".join(_joined(p.get("rangeStart"), p.get("rangeEnd"), p.get("currency"), p.get("frequency")) for p in pay)
@@ -655,6 +688,11 @@ def rippling(fetcher: Fetcher, board: str, company: str = "", want: Callable[[st
                 found.company = company or str(detail.get("companyName") or "") or found.company
             except Gone:
                 found.closed = "Rippling job API: 404"
+            except Refused as e:
+                refused = str(e)
+                found.text_missing = f"refused: {e}"
+            except FetchError as e:
+                found.text_missing = f"could not be read: {e}"
         out.append(found)
     return out
 
@@ -745,6 +783,12 @@ def read_target(fetcher: Fetcher, target: Target, want: Callable[[str], bool] | 
                 if result.partial:
                     result.complete = False  # a partial read never closes a lead
             result.found = found
+            if not result.partial:
+                missing = [post.text_missing for post in found if post.text_missing]
+                if missing:
+                    result.complete = False
+                    why = next((m for m in missing if m.startswith("refused:")), missing[0])
+                    result.partial = f"{len(missing)} post page(s) not read: {why}"
         except Refused as e:
             result.error, result.refused = str(e), True
         except (FetchError, ValueError) as e:

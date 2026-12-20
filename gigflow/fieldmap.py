@@ -34,12 +34,13 @@ class Attrs:
     aria: str = ""  # aria-label (a label taken from aria-labelledby is the label)
     placeholder: str = ""
     automation: str = ""  # data-automation-id (Workday) or data-testid / data-qa
+    section: str = ""  # enclosing fieldset legends, even when the label is just "Email"
 
     @classmethod
     def of(cls, q: dict[str, Any]) -> "Attrs":
         """From a field of the page scan (fill.SCAN_JS or formscan.scan_html)."""
         return cls(*(str(q.get(k) or "") for k in ("label", "name", "id", "autocomplete", "aria", "placeholder",
-                                                   "automation")))
+                                                   "automation", "section")))
 
 
 SHORT_LABEL = 8  # words: a longer label is a question, not a plain value
@@ -106,11 +107,20 @@ def _autocomplete_tokens(value: str) -> list[str]:
             and not t.startswith("section-")]
 
 
+def other_contact(attrs: Attrs) -> bool:
+    return fa.other_contact(" ".join(words(raw) for raw in vars(attrs).values()))
+
+
 def classify(attrs: Attrs, kind: str = "") -> tuple[str, str] | None:
     """(rule key, what matched: autocomplete, name, id, automation, aria, label or placeholder) or None."""
+    if other_contact(attrs):
+        return None
     candidates = [r for r in RULES if not kind or kind in r.kinds]
+    label = words(f"{attrs.label} {attrs.aria}")
     tokens = _autocomplete_tokens(attrs.autocomplete)
     for r in candidates:
+        if r.never and re.search(r.never, label):
+            continue
         if any(t in r.autocomplete for t in tokens):
             return r.key, "autocomplete"
     for how, raw in (("automation", attrs.automation), ("name", attrs.name), ("id", attrs.id), ("aria", attrs.aria),
@@ -120,6 +130,8 @@ def classify(attrs: Attrs, kind: str = "") -> tuple[str, str] | None:
             continue
         human = how in ("label", "placeholder", "aria")
         for r in candidates:
+            if r.never and re.search(r.never, label):
+                continue
             if human and not r.question and len(text.split()) > SHORT_LABEL:
                 continue  # "Tell us about a project, with a link to your portfolio" is not a website field
             pattern = r.label if (how in ("label", "placeholder", "aria") and r.label) else r.words

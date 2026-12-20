@@ -413,6 +413,27 @@ def test_outcome_transitions_are_logged_and_rejected_goes_to_archived(world):
     assert "History" in html and "Back to no answer yet" in html and ">Jan 25</span> Rejected" in html
 
 
+def test_outcome_must_not_predate_application(world):
+    to_stage(world, JOB, "applied", applied_on="2026-01-10")
+    client, _ = make_client(world)
+    assert 'min="2026-01-10"' in client.get(f"/job/{JOB}").text
+    client.post(f"/job/{JOB}/outcome", data={"outcome": "interview", "on": "2026-01-09"})
+    assert "before the application date" in client.get(f"/job/{JOB}").text
+    assert sql(world, "SELECT stage FROM applications WHERE id = ?", JOB)[0][0] == "applied"
+
+
+def test_explicitly_cleared_follow_up_stays_cleared_after_reopening(world):
+    to_stage(world, JOB, "applied", applied_on="2026-01-10", next_action="follow up on 2026-01-17")
+    client, _ = make_client(world)
+    for expected in ("follow up on 2026-01-17", ""):
+        for outcome in ("rejected", "applied"):
+            client.post(f"/job/{JOB}/outcome", data={"outcome": outcome, "on": "2026-01-15"})
+        row = sql(world, "SELECT stage, next_action FROM applications WHERE id = ?", JOB)[0]
+        assert tuple(row) == ("applied", expected)
+        if expected:
+            client.post(f"/job/{JOB}/follow-up", data={"clear": "1"})
+
+
 def test_outcome_refusals(world):
     client, _ = make_client(world)
     client.post(f"/job/{JOB}/outcome", data={"outcome": "interview"})  # not applied yet

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -91,9 +92,13 @@ def start(dash, lead: dict[str, Any]) -> PrepRun:
     dash.prep = prep
 
     def work() -> None:
-        conn = dash.conn()
         try:
-            dash.preparer(conn, dash.root, lead, prep)
+            with closing(dash.conn()) as conn:
+                try:
+                    dash.preparer(conn, dash.root, lead, prep)
+                finally:
+                    if prep.app_id:
+                        leads_mod.link_job(conn, lead["id"], prep.app_id)
             prep.state = DONE
         except Exception as e:  # noqa: BLE001 - shown as a Callout; logged by class only (a message could name a job)
             log.error("prepare failed: %s", type(e).__name__)
@@ -101,11 +106,6 @@ def start(dash, lead: dict[str, Any]) -> PrepRun:
             prep.state = FAILED
         finally:
             prep.finished = datetime.now()
-            try:
-                if prep.app_id:
-                    leads_mod.link_job(conn, lead["id"], prep.app_id)
-            finally:
-                conn.close()
 
     threading.Thread(target=work, name="gigflow-prepare", daemon=True).start()
     return prep

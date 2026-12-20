@@ -10,6 +10,7 @@ thread (prepare.py), one run at a time, after a page that says it makes model ca
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
@@ -172,7 +173,17 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
     def redirect(app_id: str) -> RedirectResponse:
         return RedirectResponse(f"/job/{app_id}", status_code=303)
 
-    def need_job(app_id: str) -> None:
+    def need_job(app_id: str, *, tracking: bool = False) -> None:
+        # Imported applications can have a tracker row but no files. Only the card and
+        # tracking actions accept these. All file and approval routes still require a folder.
+        if tracking and data.valid_id(app_id) and not (dash.jobs_dir / app_id).exists():
+            conn = dash.conn()
+            try:
+                row = conn.execute("SELECT stage FROM applications WHERE id = ?", (app_id,)).fetchone()
+                if row and row["stage"] in (records.APPLIED, *records.OUTCOMES):
+                    return
+            finally:
+                conn.close()
         if not data.valid_id(app_id) or not (dash.jobs_dir / app_id).is_dir():
             raise HTTPException(404, "This job is not in your queue. The link may be old, or the job folder was removed.")
 
@@ -338,16 +349,37 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
 
     @app.get("/job/{app_id}", response_class=HTMLResponse)
     def card(request: Request, app_id: str):
-        need_job(app_id)
+        need_job(app_id, tracking=True)
+        folder = dash.jobs_dir / app_id
+        # Snapshot before loading the card. A concurrent edit must not silently
+        # give this page the version of a newer package than the one it showed.
+        version = review.approval_version(folder, _load_json(folder / "proposal.json")) if folder.is_dir() else ""
         conn = dash.conn()
         try:
             try:
                 card_data = data.load_card(conn, dash.jobs_dir, app_id, data_dir=dash.data_dir)
+                card_data["approval_version"] = version
+                if card_data["live_stage"] == review.BUILT_STAGE:
+                    card_data["pdf_version"] = pdf_version(app_id)
             except data.DataError as e:
                 raise HTTPException(404, f"This job cannot be shown: {str(e)[:1].lower()}{str(e)[1:]}") from None
         finally:
             conn.close()
         return page(request, "card.html", {"c": card_data, "app_id": app_id, "flash": dash.flashes.pop(app_id, None)})
+
+    def pdf_version(app_id: str) -> str:
+        """Fingerprint exactly the two files served by the final-page links."""
+        digests = []
+        for kind in ("final-page", "final-pdf"):
+            found = data.job_file(dash.jobs_dir, app_id, kind)
+            if not found:
+                return ""
+            try:
+                with found[0].open("rb") as f:
+                    digests.append(hashlib.file_digest(f, "sha256").hexdigest())
+            except OSError:
+                return ""
+        return "".join(digests)
 
     @app.get("/job/{app_id}/f/{kind}")
     def job_file(app_id: str, kind: str):
@@ -373,11 +405,10 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         return redirect(app_id)
 
     @app.post("/job/{app_id}/approve")
-    def approve(app_id: str, change: list[int] = Form(default=[]), offered: int = Form(-1)):
+    def approve(app_id: str, change: list[int] = Form(default=[]), offered: int = Form(-1), version: str = Form("")):
         """Approve exactly the ticked changes: every change that is not ticked is skipped, none ticked means none.
 
-        `offered` is the number of changes the page showed: a package made again since then is refused, so a tick
-        never lands on a change that was not on the screen."""
+        Check the count and the package contents so a tick cannot land on a replacement change."""
         need_job(app_id)
         if not dash.lock.acquire(blocking=False):
             return busy(app_id)
@@ -386,9 +417,10 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
             try:
                 package = _load_json(dash.jobs_dir / app_id / "proposal.json")
                 numbers = list(range(1, len(package.get("changes", [])) + 1))
-                if offered != len(numbers):
-                    flash(app_id, "error", "Not approved: the changes were made again since this page loaded. "
-                                           "Look at them again, then approve.")
+                if (offered != len(numbers) or not version
+                        or version != review.approval_version(dash.jobs_dir / app_id, package)):
+                    flash(app_id, "error", "Not approved: the package was made again since this page loaded "
+                                           "or is out of sync. Review the changes and answers again.")
                     return redirect(app_id)
                 chosen = sorted(set(change))
                 unknown = [n for n in chosen if n not in numbers]
@@ -398,7 +430,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
                 skipped = [n for n in numbers if n not in chosen]
                 try:
                     result = dash.approver(conn, dash.root, app_id, changes=chosen or None, skip=skipped,
-                                           jobs_dir=dash.jobs_dir, runner=dash.runner)
+                                           jobs_dir=dash.jobs_dir, runner=dash.runner, expected_version=version)
                 except (review.ReviewError, FitError) as e:
                     flash(app_id, "error", f"Not approved: {e}")
                     return redirect(app_id)
@@ -423,7 +455,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
             dash.lock.release()
 
     @app.post("/job/{app_id}/pdf-ok")
-    def pdf_ok(app_id: str):
+    def pdf_ok(app_id: str, version: str = Form("")):
         need_job(app_id)
         if not dash.lock.acquire(blocking=False):
             return busy(app_id)
@@ -431,6 +463,8 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
             conn = dash.conn()
             try:
                 try:
+                    if not version or version != pdf_version(app_id):
+                        raise review.ReviewError("The final page or PDF changed or is missing. Check the current PDF first.")
                     notes = review.run_pdf_ok(conn, dash.root, app_id, jobs_dir=dash.jobs_dir)
                 except (review.ReviewError, FitError) as e:
                     flash(app_id, "error", f"Not approved: {e}")
@@ -489,7 +523,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
 
     @app.post("/job/{app_id}/follow-up")
     def follow_up(app_id: str, follow_up: str = Form(""), clear: str = Form("")):
-        need_job(app_id)
+        need_job(app_id, tracking=True)
         if not dash.lock.acquire(blocking=False):
             return busy(app_id)
         try:
@@ -510,7 +544,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
 
     @app.post("/job/{app_id}/outcome")
     def outcome(app_id: str, outcome: str = Form(""), on: str = Form("")):
-        need_job(app_id)
+        need_job(app_id, tracking=True)
         if not dash.lock.acquire(blocking=False):
             return busy(app_id)
         try:
@@ -538,6 +572,12 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         if not dash.lock.acquire(blocking=False):
             return busy(app_id)
         try:
+            # Intake can add the row just before the worker learns its id. Once
+            # known, only this job must wait for the background writes to finish.
+            prep = dash.prep
+            if prep and prep.state == prepare.RUNNING and prep.app_id in ("", app_id):
+                flash(app_id, "error", "Not skipped: preparation is still running. Try again when it finishes.")
+                return redirect(app_id)
             conn = dash.conn()
             try:
                 try:

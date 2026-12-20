@@ -325,9 +325,68 @@ def test_security_headers(client):
 
 # --- approve ---------------------------------------------------------------------------------------
 
+def page_version(client, job=JOB):
+    html = client.get(f"/job/{job}").text
+    return re.search(r'name="version" value="([0-9a-f]+)"', html)[1]
+
+
+@pytest.mark.parametrize("regenerated", [True, False])
+def test_replaced_change_is_never_approved_even_if_count_matches(world, client, regenerated):
+    version = page_version(client)
+    doc = package()
+    doc["changes"][0]["new"] = "Updated text."
+    wjson(world.folder / "proposal.json", {"variant": "android", "changes": doc["changes"]})
+    if regenerated:
+        wjson(world.folder / "review1.json", doc)
+    client.post(f"/job/{JOB}/approve", data={"version": version, "offered": 3, "change": 1})
+    assert not world.recorder.calls
+    assert "Not approved" in client.get(f"/job/{JOB}").text
+    if regenerated:
+        client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": 3, "change": 1})
+        assert world.recorder.calls[0]["changes"] == [1]
+
+
+def test_answer_edit_invalidates_another_tab(world, client):
+    version = page_version(client)
+    client.post(f"/job/{JOB}/answer/4", data={"text": "Example"})
+    client.post(f"/job/{JOB}/approve", data={"version": version, "offered": 3})
+    assert not world.recorder.calls
+
+
+def test_skip_waits_for_preparation_of_the_same_job(world):
+    from gigflow.web import prepare
+    client, dash = make_client(world)
+    dash.prep = prepare.PrepRun(1, "Sample Inc", "Backend Developer", app_id=OTHER)
+    client.post(f"/job/{OTHER}/skip")
+    assert "Not skipped" in client.get(f"/job/{OTHER}").text
+    assert sql(world, "SELECT stage FROM applications WHERE id=?", OTHER)[0][0] == "analysis"
+    client.post(f"/job/{JOB}/skip")
+    assert sql(world, "SELECT stage FROM applications WHERE id=?", JOB)[0][0] == "closed"
+    dash.prep.state = prepare.DONE
+    client.post(f"/job/{OTHER}/skip")
+    assert sql(world, "SELECT stage FROM applications WHERE id=?", OTHER)[0][0] == "closed"
+
+
+def test_failure_opening_worker_database_ends_run_and_allows_retry(world, monkeypatch):
+    from gigflow.web import prepare
+    _, dash = make_client(world)
+    dash.preparer = lambda *args: None
+    lead = {"id": 1, "company": "Sample Inc", "title": "Backend Developer"}
+    monkeypatch.setattr(prepare.threading.Thread, "start", lambda thread: thread.run())
+
+    def offline():
+        raise OSError("unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dash, "conn", offline)
+        result = prepare.start(dash, lead)
+    assert result.state == prepare.FAILED and result.finished and "OSError" in result.error
+    assert prepare.start(dash, lead).state == prepare.DONE
+
+
 def test_approve_with_every_change_ticked_calls_the_approve_code_and_reports_once(world):
     client, dash = make_client(world)
-    r = client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]})
+    r = client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "change": ["1", "2", "3"]})
     assert r.status_code == 303 and r.headers["location"] == f"/job/{JOB}"
     assert world.recorder.calls == [{"id": JOB, "changes": [1, 2, 3], "skip": []}]
     html = client.get(f"/job/{JOB}").text
@@ -336,19 +395,19 @@ def test_approve_with_every_change_ticked_calls_the_approve_code_and_reports_onc
 
 
 def test_approve_skips_every_change_that_is_not_ticked(world, client):
-    client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["3", "1", "3"]})
+    client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "change": ["3", "1", "3"]})
     assert world.recorder.calls == [{"id": JOB, "changes": [1, 3], "skip": [2]}]
 
 
 def test_approve_with_nothing_ticked_approves_no_change(world, client):
-    client.post(f"/job/{JOB}/approve", data={"offered": "3"})
+    client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3"})
     assert world.recorder.calls == [{"id": JOB, "changes": None, "skip": [1, 2, 3]}]
 
 
 def test_approve_never_applies_an_unticked_change_whatever_else_is_posted(world, client):
     # the old buttons sent action=all or action=none: the action is ignored, only the ticks count
-    client.post(f"/job/{JOB}/approve", data={"offered": "3", "action": "all"})
-    client.post(f"/job/{JOB}/approve", data={"offered": "3", "action": "all", "change": "2"})
+    client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "action": "all"})
+    client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "action": "all", "change": "2"})
     assert world.recorder.calls == [{"id": JOB, "changes": None, "skip": [1, 2, 3]},
                                     {"id": JOB, "changes": [2], "skip": [1, 3]}]
 
@@ -357,9 +416,9 @@ def test_approve_refuses_a_page_older_than_the_package_and_an_unknown_change(wor
     client.post(f"/job/{JOB}/approve", data={"offered": "2", "change": ["1", "2"]})
     assert "made again since this page loaded" in client.get(f"/job/{JOB}").text
     client.post(f"/job/{JOB}/approve", data={"change": ["1"]})  # no count: an old page
-    client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["4"]})
+    client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "change": ["4"]})
     assert "no change 4" in client.get(f"/job/{JOB}").text
-    client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": "abc"})
+    client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "change": "abc"})
     assert world.recorder.calls == []
 
 
@@ -389,13 +448,13 @@ def test_typed_but_unsaved_answers_are_guarded_in_the_page_script(client):
 
 def test_approve_refusal_is_shown_and_nothing_else_happens(world):
     client, _ = make_client(world, approver=Recorder(error=review.ReviewError("the job is at the wrong stage")))
-    assert client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]}).status_code == 303
+    assert client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "change": ["1", "2", "3"]}).status_code == 303
     assert "Not approved: the job is at the wrong stage" in client.get(f"/job/{JOB}").text
 
 
 def test_approve_with_a_build_that_is_not_ready(world):
     client, _ = make_client(world, approver=Recorder(ready=False))
-    client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]})
+    client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "change": ["1", "2", "3"]})
     html = client.get(f"/job/{JOB}").text
     assert "does not fit" in html and "exactly 1 page" in html and "Point 2 adds a line." in html
 
@@ -403,7 +462,7 @@ def test_approve_with_a_build_that_is_not_ready(world):
 def test_an_unexpected_error_names_only_its_class_in_page_and_log(world, caplog):
     client, _ = make_client(world, approver=Recorder(error=RuntimeError("Example Co secret detail")))
     with caplog.at_level(logging.DEBUG):
-        client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]})
+        client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "change": ["1", "2", "3"]})
         html = client.get(f"/job/{JOB}").text
     assert "RuntimeError" in html and "secret detail" not in html
     assert "secret detail" not in caplog.text and "Example Co" not in caplog.text
@@ -413,7 +472,7 @@ def test_a_running_action_blocks_another(world):
     client, dash = make_client(world)
     assert dash.lock.acquire(blocking=False)
     try:
-        client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]})
+        client.post(f"/job/{JOB}/approve", data={"version": page_version(client), "offered": "3", "change": ["1", "2", "3"]})
     finally:
         dash.lock.release()
     assert world.recorder.calls == []
@@ -775,6 +834,20 @@ def real_world(tmp_path, root, ps):
     return SimpleNamespace(root=root, ps=ps, db_path=db_path, app_id=t.APP_ID, folder=root / "applications" / "jobs" / t.APP_ID)
 
 
+@pytest.mark.parametrize("pattern", ["page-*.png", "*.pdf"])
+def test_pdf_approval_requires_the_same_picture_and_document(real_world, pattern):
+    w = real_world
+    dash = Dashboard(root=w.root, db_path=w.db_path, runner=w.ps)
+    client = TestClient(create_app(dash, allowed_hosts=["testserver"]), follow_redirects=False)
+    approve_all(client, w)
+    (w.folder / "page-0115-1005.png").write_bytes(b"picture")
+    version = page_version(client, w.app_id)
+    next(w.folder.glob(pattern)).write_bytes(b"other")
+    client.post(f"/job/{w.app_id}/pdf-ok", data={"version": version})
+    assert sql_stage(w) == "pdf sent"
+    assert "Check the current PDF" in client.get(f"/job/{w.app_id}").text
+
+
 def test_the_real_package_shows_and_approves(real_world):
     w = real_world
     dash = Dashboard(root=w.root, db_path=w.db_path, runner=w.ps)
@@ -783,7 +856,7 @@ def test_the_real_package_shows_and_approves(real_world):
     assert "Example Co" in html and "Mobile Engineer" in html and 'name="change"' in html
     count = len(json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))["changes"])
     ticked = [str(n) for n in range(1, count + 1)]
-    assert client.post(f"/job/{w.app_id}/approve", data={"offered": str(count), "change": ticked}).status_code == 303
+    assert client.post(f"/job/{w.app_id}/approve", data={"version": page_version(client, w.app_id), "offered": str(count), "change": ticked}).status_code == 303
     assert ("build-application.ps1", ["-Id", w.app_id]) in w.ps.calls
     html = client.get(f"/job/{w.app_id}").text
     assert "Approved. The final PDF is built: check the page below" in html
@@ -793,7 +866,7 @@ def test_the_real_package_shows_and_approves(real_world):
     (w.folder / "page-0115-1005.png").write_bytes(b"png")
     html = client.get(f"/job/{w.app_id}").text
     assert "Check the final PDF" in html and f'action="/job/{w.app_id}/pdf-ok"' in html
-    assert client.post(f"/job/{w.app_id}/pdf-ok").status_code == 303
+    assert client.post(f"/job/{w.app_id}/pdf-ok", data={"version": page_version(client, w.app_id)}).status_code == 303
     assert sql_stage(w) == "pdf approved"
     assert "PDF approved." in client.get(f"/job/{w.app_id}").text
     assert "Fill the form on your computer" in client.get("/").text
@@ -808,7 +881,7 @@ def test_the_real_approve_applies_no_change_when_none_is_ticked(real_world):
     before = (w.folder / "resume.md").read_text(encoding="utf-8-sig")
     count = len(json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))["changes"])
     assert count >= 1
-    client.post(f"/job/{w.app_id}/approve", data={"offered": str(count)})
+    client.post(f"/job/{w.app_id}/approve", data={"version": page_version(client, w.app_id), "offered": str(count)})
     proposal = json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))
     assert proposal["approved"] is True and proposal["approved_changes"] == []
     assert proposal["skipped_changes"] == list(range(1, count + 1))
@@ -842,7 +915,7 @@ def test_a_final_pdf_that_is_not_right_goes_back_to_the_review(real_world):
     html = client.get(f"/job/{w.app_id}").text
     assert "Back to Review changes." in html and 'id="approve-button"' in html
     count = len(proposal["changes"])
-    client.post(f"/job/{w.app_id}/approve", data={"offered": str(count)})  # approve again, now without changes
+    client.post(f"/job/{w.app_id}/approve", data={"version": page_version(client, w.app_id), "offered": str(count)})  # approve again, now without changes
     assert sql_stage(w) == "pdf sent"
     assert json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))["approved_changes"] == []
     client.post(f"/job/{w.app_id}/back-to-review")
@@ -901,14 +974,14 @@ def approved_job(w):
     client = TestClient(create_app(dash, allowed_hosts=["testserver"]), follow_redirects=False)
     approve_all(client, w)
     (w.folder / "page-0115-1005.png").write_bytes(b"png")
-    client.post(f"/job/{w.app_id}/pdf-ok")
+    client.post(f"/job/{w.app_id}/pdf-ok", data={"version": page_version(client, w.app_id)})
     return client
 
 
 def approve_all(client, w):
     count = len(json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))["changes"])
     return client.post(f"/job/{w.app_id}/approve",
-                       data={"offered": str(count), "change": [str(n) for n in range(1, count + 1)]})
+                       data={"version": page_version(client, w.app_id), "offered": str(count), "change": [str(n) for n in range(1, count + 1)]})
 
 
 def test_review2_card_and_the_submitted_step_write_the_records(real_world):

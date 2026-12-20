@@ -12,6 +12,7 @@
     {% if lead.posted_label %}<dt>Posted</dt><dd>{{ lead.posted_label }}{% if lead.age and lead.age != 'today' %} <span class="meta">{{ lead.age }} ago</span>{% endif %}</dd>{% endif %}
     {% if lead.fit_reason %}<dt>Fit</dt><dd>{{ lead.fit_reason }}</dd>{% endif %}
   </dl>
+  {% if lead.blockers %}<div class="callout warn">{{ lead.blockers }}</div>{% endif %}
   {% if lead.link %}<a class="btn ghost" href="{{ lead.link }}" target="_blank" rel="noopener noreferrer">Open the posting<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}
 </section>
 

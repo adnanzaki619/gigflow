@@ -8,6 +8,7 @@ lists for him, without touching them:
 - the file picker (he attaches the PDF himself),
 - consent boxes (his Submit click on the form accepts them; they are listed on the Review 2 card),
 - passwords, codes, CAPTCHA, account creation and sign-in walls,
+- contact details for references, managers and other people,
 - a required field without a decided answer, and an answer that the form would cut (longer than its limit),
 - the final Submit. The filler never clicks a submit button: the one click helper refuses it.
 
@@ -167,7 +168,14 @@ SCAN_JS = r"""
     }
     return '';
   };
-  const attrsOf = el => ({name: el.getAttribute('name') || '', id: el.id || '', autocomplete: el.getAttribute('autocomplete') || '',
+  const sectionOf = el => {
+    const parts = [];
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (p.tagName === 'FIELDSET') parts.push(txt(p.querySelector(':scope > legend')));
+    }
+    return parts.join(' ');
+  };
+  const attrsOf = el => ({section: sectionOf(el), name: el.getAttribute('name') || '', id: el.id || '', autocomplete: el.getAttribute('autocomplete') || '',
     aria: el.getAttribute('aria-label') || '', placeholder: el.getAttribute('placeholder') || '',
     automation: el.getAttribute('data-automation-id') || el.getAttribute('data-testid') || el.getAttribute('data-qa') || ''});
   const required = (el, label) => !!(el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label));
@@ -436,20 +444,9 @@ def _scan_kind(q: dict[str, Any]) -> str:
 
 
 def _match(label: str, plan: dict[str, Planned]) -> Planned | None:
+    # Prefix and similarity matches can change the owner or meaning of a question.
     k = _key(label)
-    if not k:
-        return None
-    if k in plan:
-        return plan[k]
-    for pk, p in plan.items():
-        if pk and (k.startswith(pk) or pk.startswith(k)) and min(len(k), len(pk)) >= 8:
-            return p
-    best, score = None, 0.0
-    for pk, p in plan.items():
-        s = fa.similarity(k, pk)
-        if s > score:
-            best, score = p, s
-    return best if score >= 0.75 else None
+    return plan.get(k) if k and not fa.other_contact(k) else None
 
 
 def _choose(options: list[str], value: str, kind: str = "select") -> str:
@@ -479,6 +476,11 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
         ref = q.get("key") or (q.get("options") or [{}])[0].get("key", "")
         res = FieldResult(label or "(no label)", kind, bool(q.get("required")), "", ref=ref)
         review.fields.append(res)
+        original = fieldmap.Attrs.of(q)
+        if kind != "file" and fieldmap.other_contact(original):
+            res.status, res.why = "stopped", "possible third-party details: complete this field manually"
+            review.stops.append({"kind": "needs", "label": res.label, "why": res.why})
+            continue
         p = _match(label, plan)
         if p is None:  # a question the saved form did not list: the profile answers it by rules, if it can
             st, source = profile_answer(q, label, kind, res.required, options, profile, now)
@@ -523,7 +525,9 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
             res.status, res.why = "stopped", str(e)
             review.stops.append({"kind": "widget", "label": res.label, "why": str(e)})
         except Exception as e:  # noqa: BLE001 - the page changed under the filler (a re-render): scan again, once
-            again = next((x for x in page.scan().get("fields", []) if x.get("label") == q.get("label")), None)
+            matches = [x for x in page.scan().get("fields", [])
+                       if fieldmap.Attrs.of(x) == original and _scan_kind(x) == kind]
+            again = matches[0] if len(matches) == 1 else None
             try:
                 if again is None:
                     raise
@@ -554,7 +558,10 @@ def profile_answer(q: dict[str, Any], label: str, kind: str, required: bool, opt
     table reads the attributes (autocomplete, name, id, automation id, aria-label, placeholder). An autocomplete token
     is the most precise, so it goes first; otherwise the label rules first and the attributes after."""
     f = fa.Field(0, label, q.get("type", ""), kind, required, tuple(options))
-    found = fieldmap.classify(fieldmap.Attrs.of({**q, "label": label}), kind) if kind != "file" else None
+    attrs = fieldmap.Attrs.of({**q, "label": label})
+    if kind != "file" and fieldmap.other_contact(attrs):
+        return None, ""
+    found = fieldmap.classify(attrs, kind) if kind != "file" else None
     if found and found[1] == "autocomplete":
         st = fieldmap.answer(found[0], found[1], f, profile, now)
         if st is not None:
@@ -673,8 +680,8 @@ def prepare_plan(conn: sqlite3.Connection, folder: Path, app_id: str, profile: d
     board, page_url = form_target(url, form.board if form else "")
     pdfs = sorted(folder.glob("*.pdf"))
     pdf = str(pdfs[0]) if pdfs else ""
-    if dry_run and board == "workday" and (form is None or not form.fields):
-        return board, page_url, pdf, {}  # a Workday form is read only after sign-in: the profile's rules fill it
+    if dry_run and board == "workday":
+        raise FillError("Workday dry runs are disabled because Save and Continue can persist a draft.")
     if dry_run:
         if form is None or not form.fields:  # read it now (the form tool of the workspace; no model call)
             root = folder.parent.parent.parent
@@ -687,7 +694,7 @@ def prepare_plan(conn: sqlite3.Connection, folder: Path, app_id: str, profile: d
         return board, page_url, pdf, plan_dry_run(form, conn, profile, now, pdf)
     if stage != READY_STAGE:
         raise FillError(f"{app_id} is at stage '{stage or 'none'}': the form is filled only after the PDF is approved "
-                        f"(stage '{READY_STAGE}'). For a test without sending anything, use --dry-run.")
+                        f"(stage '{READY_STAGE}').")
     if answers.get("approved") is not True:
         raise FillError("answers.json is not approved: approve Review 1 first.")
     if not pdf:

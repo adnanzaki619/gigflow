@@ -451,6 +451,19 @@ def _resides(raw: str) -> bool:
                           r"country of (?:your )?residence", raw))
 
 
+def other_contact(label: str) -> bool:
+    """A third party's contact details must never be inferred from the applicant."""
+    if re.search(r"\b(?:references?|referees?|referrers?|emergency contact|next of kin|referring employee|"
+                 r"person who referred|referral contact)\d*\b", label):
+        return True
+    # "Have you worked as a manager?" is a question about the applicant.
+    if re.search(r"\bemployers?\b", label) and re.search(r"\b(?:phone|tel|e ?mail|address|website|contact)\b", label):
+        return True
+    return bool(re.search(r"\b(?:supervisors?|managers?|recruiters?|referrals?)\d*\b", label)
+                and re.search(r"\b(?:name|e ?mail|phone|tel|mobile|address|contact|linkedin|linked in|url|"
+                              r"website|city|postal|zip|given|family|number)\b", label))
+
+
 def standing_answer(f: Field, profile: dict[str, Any], now: datetime) -> Standing | None:
     """The standing answer of the profile for a field, or None if the profile has none."""
     c = _Ctx(profile, now)
@@ -488,7 +501,7 @@ def standing_answer(f: Field, profile: dict[str, Any], now: datetime) -> Standin
         if f.required:
             return Standing(needs="a salary is required: he decides it for this post", ids=sid("salary.required_field"))
         return Standing("", sid("salary.optional_field"), note="optional salary left empty (his decision 2026-12-14)")
-    if re.search(r"\breferences?\b|\breferees?\b", label):
+    if other_contact(label):
         return Standing(needs="references: he contacts his managers himself", ids=sid("references"))
 
     # voluntary self-identification (EEO)

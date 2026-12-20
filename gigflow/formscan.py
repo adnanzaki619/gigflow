@@ -103,7 +103,13 @@ def _label(el: Node, root: Node, by_id: dict[str, Node]) -> str:
 
 def _attrs(el: Node) -> dict[str, str]:
     a = el.attrs
-    return {"name": a.get("name", ""), "id": a.get("id", ""), "autocomplete": a.get("autocomplete", ""),
+    sections = []
+    parent = el.parent
+    while parent:
+        if parent.tag == "fieldset":
+            sections.extend(c.text() for c in parent.children if isinstance(c, Node) and c.tag == "legend")
+        parent = parent.parent
+    return {"section": " ".join(sections), "name": a.get("name", ""), "id": a.get("id", ""), "autocomplete": a.get("autocomplete", ""),
             "aria": a.get("aria-label", ""), "placeholder": a.get("placeholder", ""),
             "automation": a.get("data-automation-id", "") or a.get("data-testid", "") or a.get("data-qa", "")}
 

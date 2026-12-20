@@ -208,14 +208,19 @@ def set_outcome(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, outcome: 
     row = _row(conn, app_id)
     if row["stage"] not in (APPLIED, *OUTCOMES):
         raise RecordError("An outcome is recorded only after the job is marked applied.")
+    if row["applied_on"] and day < _day(row["applied_on"], "the applied date"):
+        raise RecordError("The outcome date cannot be before the application date.")
     if row["stage"] == outcome:
         raise RecordError(f"The job is at {outcome} already.")
     next_action = row["next_action"]
     if outcome in CLOSING or (outcome != APPLIED and follow_up_due(next_action, day)):
         next_action = ""  # the answer came: a follow-up that was due is done (a later one stays)
     elif outcome == APPLIED and not next_action:
-        for event in conn.execute("SELECT detail FROM events WHERE application_id = ? AND kind = 'outcome' "
+        for event in conn.execute("SELECT kind, detail FROM events WHERE application_id = ? "
+                                  "AND kind IN ('outcome', 'follow-up') "
                                   "ORDER BY id DESC", (app_id,)):
+            if event["kind"] == "follow-up":
+                break  # an explicit edit supersedes all reminders saved before it
             m = re.search(r"; next action was: (.*)$", event["detail"])
             if m:
                 next_action = m.group(1)

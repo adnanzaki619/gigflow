@@ -128,6 +128,56 @@ class HtmlPage(fill.Page):
         pass
 
 
+@pytest.mark.parametrize("label, extra", [
+    ("Reference first name", 'autocomplete="given-name"'),
+    ("Email address of your reference", 'autocomplete="email"'),
+    ("Manager phone number", 'autocomplete="tel"'),
+    ("Phone", 'name="previousSupervisorPhone"'),
+    ("Contact email", 'name="employerEmail"'),
+    ("First name", 'data-automation-id="reference1_firstName"'),
+    ("Email address", 'aria-label="Referee email"'),
+    ("Email address", 'autocomplete="section-reference email"'),
+])
+def test_other_person_is_manual_even_if_an_applicant_answer_is_available(label, extra):
+    page = HtmlPage(f'<label for="q">{label}</label><input id="q" {extra} required>')
+    q = page.scan()["fields"][0]
+    assert fieldmap.classify(Attrs.of(q), "text") is None
+    st, _ = fill.profile_answer(q, label, "text", True, [], PROFILE, NOW)
+    assert st is None or not st.answer
+    plan = {fill._key(k): fill.Planned(k, "text", "applicant", "approved") for k in ("Email address", label)}
+    result = fill.fill_form(page, plan, PROFILE, NOW, fill.Review2("x", "", "test", "", False, ""))
+    assert not page.calls and result.fields[0].status == "stopped"
+
+
+def test_reference_legend_disambiguates_identically_labelled_fields():
+    page = HtmlPage('<label>Email<input autocomplete="email"></label><fieldset><legend>References</legend>'
+                    '<label>Email<input autocomplete="email"></label></fieldset>')
+    result = fill.fill_form(page, {}, PROFILE, NOW, fill.Review2("x", "", "test", "", False, ""))
+    assert [f.status for f in result.fields] == ["filled", "stopped"]
+    assert len(page.calls) == 1
+
+
+def test_retry_never_reuses_a_value_after_the_field_owner_changes():
+    page = HtmlPage('<label for="q">Phone</label><input id="q" autocomplete="tel">')
+
+    def rerender(key, value):
+        page.calls.append(key)
+        page.data["fields"][0]["section"] = "Supervisor"
+        raise RuntimeError("field was replaced")
+
+    page.fill = rerender
+    result = fill.fill_form(page, {}, PROFILE, NOW, fill.Review2("x", "", "test", "", False, ""))
+    assert len(page.calls) == 1 and result.fields[0].status == "stopped"
+
+
+def test_linkedin_beats_generic_url_and_answers_require_exact_labels():
+    st, _ = fill.profile_answer({"autocomplete": "url"}, "LinkedIn URL", "text", True, [], PROFILE, NOW)
+    assert st.answer == "https://www.linkedin.com/in/example"
+    plan = {"email address": fill.Planned("Email address", "text", "applicant", "approved")}
+    assert fill._match("Email address of your reference", plan) is None
+    assert fill._match("Email address for another person", plan) is None
+
+
 def test_fill_a_recorded_form_by_attributes_and_count_the_paths():
     page = HtmlPage((FORMS / "attrs-form.html").read_text(encoding="utf-8"))
     review = fill.fill_form(page, {}, PROFILE, NOW, fill.Review2("x", "", "greenhouse", "", True, ""))

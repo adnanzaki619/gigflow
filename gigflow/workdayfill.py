@@ -111,6 +111,8 @@ def fill_workday(page: fill.Page, plan: dict[str, fill.Planned], profile: dict[s
                  max_steps: int = MAX_STEPS) -> fill.Review2:
     """Fill the steps of a Workday application until the review page, a wall, a field he must fill, or no next button.
     `page` needs `next_step(key)` (one click on the next button, guarded by `check_next`) besides `fill.Page`."""
+    if review.dry_run:
+        raise fill.FillError("Workday dry runs are disabled because Save and Continue can persist a draft.")
     steps: list[Step] = []
     review.submit = "Submit (on the review page)"
     for n in range(1, max_steps + 1):

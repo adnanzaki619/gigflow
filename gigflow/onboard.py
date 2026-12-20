@@ -38,9 +38,9 @@ def _toml_path(p: Path) -> str:
     return '"' + p.as_posix().replace('"', '\\"') + '"'
 
 
-def write_config(path: Path, values: dict[str, Path], force: bool = False) -> list[str]:
+def write_config(path: Path, values: dict[str, Path], replace: set[str]) -> list[str]:
     """Add the settings to the file (made if missing). A key that the file sets to another value is kept, unless
-    `force`. Other lines of the file are kept. Returns what was done, one line each."""
+    explicitly requested. Other lines of the file are kept. Returns what was done, one line each."""
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     current = {}
     if text:
@@ -55,7 +55,7 @@ def write_config(path: Path, values: dict[str, Path], force: bool = False) -> li
         old = str(current.get(key, "")).strip()
         if key == "workspace" and not old:
             old = str(current.get("job_search_root", "")).strip()
-            if old and force:
+            if old and key in replace:
                 text = re.sub(r"(?m)^job_search_root\s*=.*$", f"workspace = {_toml_path(value)}", text, count=1)
                 done.append(f"{key} set to {value}")
                 continue
@@ -64,7 +64,7 @@ def write_config(path: Path, values: dict[str, Path], force: bool = False) -> li
             done.append(f"{key} set to {value}")
         elif Path(old).expanduser().resolve() == value.resolve():
             continue
-        elif force:
+        elif key in replace:
             text = re.sub(rf"(?m)^{key}\s*=.*$", f"{key} = {_toml_path(value)}", text, count=1)
             done.append(f"{key} changed from {old} to {value}")
         else:
@@ -92,20 +92,21 @@ def init(data: Path | None = None, workspace: Path | None = None, config_file: P
          force: bool = False) -> InitResult:
     """Make the data folder (profile, blocklist, database), the workspace (the sample kit when it is new or empty)
     and the settings file. Nothing that exists is overwritten."""
-    try:
-        current = load_settings()
-    except ConfigError:
-        current = None  # a setting names a folder that is gone: init makes it again below
-    data = _outside_repo(Path(data) if data else (current.data_dir if current and current.data_dir else DEFAULT_DATA),
-                         "data folder")
-    if workspace:
-        ws = Path(workspace)
-    elif current and current.job_search_root:
-        ws = current.job_search_root
-    else:
-        ws = data / "workspace"
-    ws = _outside_repo(ws, "workspace")
     cfg = Path(config_file).expanduser() if config_file else config.config_file_path()
+    # A moved workspace must never switch the profile, database or privacy guard to sample data.
+    env_data, data_name = config._env(os.environ, config.ENV_VAR)
+    env_ws, ws_name = config._env(os.environ, config.WORKSPACE_ENV_VAR)
+    file_data, file_ws = config.file_paths(cfg) if cfg.is_file() and not env_data else ("", "")
+    replace = {key for key, arg in (("data_dir", data), ("workspace", workspace)) if force and arg}
+
+    def destination(arg: Path | None, existing: str, default: Path, what: str, option: str) -> Path:
+        path = _outside_repo(Path(arg or existing or default), what)
+        if existing and not arg and not path.is_dir():
+            raise ConfigError(f"Configured {what} is missing: {path}. Restore it or explicitly set {option}.")
+        return path
+
+    data = destination(data, env_data or file_data, DEFAULT_DATA, "data folder", "--data")
+    ws = destination(workspace, env_ws or file_ws, data / "workspace", "workspace", "--workspace")
     lines = []
 
     def did(what: str, path: Path, made: bool) -> None:
@@ -137,13 +138,17 @@ def init(data: Path | None = None, workspace: Path | None = None, config_file: P
     did("workspace", ws, made)
     if made:
         lines.append("           the sample kit of examples/eval-sample (made-up facts): replace it with your own")
-    for line in write_config(cfg, {"data_dir": data, "workspace": ws}, force=force):
+    for line in write_config(cfg, {"data_dir": data, "workspace": ws}, replace):
         lines.append(f"  settings     {cfg}: {line}")
     if not any(line.startswith("  settings") for line in lines):
         lines.append(f"  {ui.word('kept', 8)} {'settings':<12} {cfg}")
-    for name in (config.ENV_VAR, config.WORKSPACE_ENV_VAR, config.OLD_WORKSPACE_ENV_VAR):
-        if os.environ.get(name, "").strip():
+    for name in (data_name, ws_name):
+        if name:
             lines.append(f"  note: {name} is set in this shell and wins over the settings file")
+    if env_data and not env_ws:
+        lines.append(f"  note: set GIGFLOW_WORKSPACE too. {data_name} disables the workspace in the settings file.")
+    if cfg.resolve() != config.config_file_path().resolve():
+        lines.append(f"  note: set GIGFLOW_CONFIG to {cfg} before running other commands.")
     return InitResult(data, ws, cfg, lines)
 
 
@@ -168,7 +173,7 @@ def checks() -> tuple[list[Check], str, bool]:
         s = load_settings()
     except ConfigError as e:
         out.append(Check("MISSING", "settings", str(e)))
-        return out, "Fix the setting above, or run: gigflow init --force", False
+        return out, "Restore the missing folder or correct the setting above, then run gigflow doctor.", False
     cfg = s.config_path or config.config_file_path()
     out.append(Check("OK" if cfg.is_file() else "OPTIONAL", "settings file", str(cfg),
                      "" if cfg.is_file() else "not made yet (gigflow init writes it)"))
@@ -214,7 +219,9 @@ def checks() -> tuple[list[Check], str, bool]:
     out.append(Check("OK" if pw else "OPTIONAL", "playwright", "installed" if pw else "not installed",
                      "" if pw else 'fill needs it: pip install -e ".[fill]"'))
     ready = not any(c.status == "MISSING" for c in out)
-    if not ready:
+    if ws is None and s.source == "env":
+        nxt = "Next: set GIGFLOW_WORKSPACE too. An environment data folder disables file settings."
+    elif not ready:
         nxt = "Next: gigflow init"
     elif not tools_missing and cli:
         nxt = "Ready. Next: gigflow intake <url>"

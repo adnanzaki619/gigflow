@@ -14,6 +14,7 @@ format of the kit workflow). No browser, no form input, no submit.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -505,6 +506,26 @@ def parse_numbers(raw: str | None) -> list[int]:
         raise ReviewError(f"Not a list of change numbers: {raw!r}") from None
 
 
+def approval_version(folder: Path, proposal: dict[str, Any]) -> str:
+    """Bind the dashboard approval to the package shown and the inputs that will be approved.
+
+    A retry can replace proposal.json before it finishes writing review1.json. A fresh
+    page in that interval must not allow a tick to select a different change either.
+    """
+    try:
+        package = _read_json(folder / "review1.json")
+        answers = folder / "answers.json"
+        fields = _read_json(answers) if answers.is_file() else None
+    except ReviewError:
+        return ""
+    changes = [{"n": i, **c} for i, c in enumerate(proposal.get("changes", []), 1)]
+    if (not proposal or package.get("eligible") is False or package.get("changes") != changes
+            or package.get("variant") != proposal.get("variant")):
+        return ""
+    content = json.dumps([package, fields], sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(content.encode("ascii")).hexdigest()
+
+
 def run_approve(
     conn: sqlite3.Connection,
     root: Path,
@@ -515,6 +536,7 @@ def run_approve(
     jobs_dir: Path | None = None,
     now: datetime | None = None,
     runner: Runner | None = None,
+    expected_version: str | None = None,
 ) -> ApproveResult:
     now = now or datetime.now()
     folder = _folder(root, app_id, jobs_dir)
@@ -525,6 +547,8 @@ def run_approve(
     if not proposal_json.is_file():
         raise ReviewError("No proposal.json: run `gigflow prepare` first.")
     proposal = _read_json(proposal_json)
+    if expected_version is not None and (not expected_version or approval_version(folder, proposal) != expected_version):
+        raise ReviewError("The package has changed. Review the current changes and answers first.")
     offered = proposal.get("changes", [])
     numbers = list(range(1, len(offered) + 1))
     for n in [*(changes or []), *(skip or [])]:

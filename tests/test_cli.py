@@ -140,6 +140,58 @@ def test_init_refuses_a_folder_inside_the_repository(home, capsys):
     assert not (config.REPO_ROOT / "private").exists()
 
 
+def test_moved_workspace_keeps_existing_guard_and_data(home, tmp_path, capsys):
+    data, ws, moved = tmp_path / "private", tmp_path / "ws", tmp_path / "moved"
+    assert run("init", "--data", str(data), "--workspace", str(ws)) == 0
+    target = tmp_path / "note.txt"
+    target.write_text("syntheticname", encoding="utf-8")
+    (data / "blocklist.txt").write_text("syntheticname", encoding="utf-8")
+    assert run("dev", "guard", str(target)) == 1
+    ws.rename(moved)
+    assert run("doctor") == 1
+    assert "init --force" not in capsys.readouterr().out
+    assert run("init", "--force") == 1
+    assert not onboard.DEFAULT_DATA.exists()
+    assert run("init", "--force", "--workspace", str(moved)) == 0
+    assert config.load_settings().data_dir == data.resolve()
+    assert config.load_settings().workspace == moved.resolve()
+    assert run("guard", str(target)) == 1
+    assert "BLOCKED" in capsys.readouterr().err
+
+
+def test_moved_data_requires_explicit_path_and_preserves_workspace(home, tmp_path):
+    data, ws, moved = tmp_path / "private", tmp_path / "ws", tmp_path / "moved"
+    assert run("init", "--data", str(data), "--workspace", str(ws)) == 0
+    data.rename(moved)
+    assert run("init", "--force", "--workspace", str(ws)) == 1
+    assert not data.exists() and not onboard.DEFAULT_DATA.exists()
+    assert run("init", "--force", "--data", str(moved)) == 0
+    assert config.load_settings().workspace == ws.resolve()
+    assert config.load_settings().data_dir == moved.resolve()
+
+
+def test_demo_and_private_settings_are_separate(ready, monkeypatch, tmp_path):
+    private = ready.config_path.read_bytes()
+    demo = tmp_path / "demo"
+    data, ws = demo / "data", demo / "workspace"
+    with monkeypatch.context() as m:
+        m.setenv("GIGFLOW_CONFIG", str(demo / "demo.toml"))
+        m.setenv("GIGFLOW_DATA", str(data))
+        m.setenv("GIGFLOW_WORKSPACE", str(ws))
+        assert run("init", "--data", str(data), "--workspace", str(ws)) == 0
+        assert run("doctor") == 0
+        assert config.load_settings().workspace == ws.resolve()
+        assert config.load_settings().data_dir == data.resolve()
+    assert ready.config_path.read_bytes() == private
+    assert config.load_settings() == ready
+
+
+def test_doctor_explains_environment_only_workspace(ready, monkeypatch, capsys):
+    monkeypatch.setenv("GIGFLOW_DATA", str(ready.data_dir))
+    assert run("doctor") == 1
+    assert "set GIGFLOW_WORKSPACE" in capsys.readouterr().out
+
+
 # --- jobs, next, job ids -----------------------------------------------------------------------------
 
 def test_jobs_lists_stage_and_next_step(ready, capsys):
@@ -163,7 +215,7 @@ def test_jobs_without_jobs(ready, capsys):
 @pytest.mark.parametrize("stage,expect", [
     ("intake", "gigflow job prepare 2026-12-20-acme"),
     ("proposal sent", "gigflow serve"),
-    ("proposal approved", "gigflow job approve 2026-12-20-acme"),
+    ("proposal approved", "Check the PDF build status"),
     ("pdf sent", "Check final PDF"),
     ("pdf approved", "gigflow job fill 2026-12-20-acme"),
     ("applied", "gigflow job outcome 2026-12-20-acme"),
@@ -175,7 +227,12 @@ def test_next_follows_the_flow(ready, capsys, stage, expect):
         (ready.job_search_root / "applications" / "jobs" / "2026-12-20-acme" / "review1.json").write_text("{}")
     capsys.readouterr()
     assert run("next", "2026-12-20-acme") == 0
-    assert expect in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert expect in out
+    if stage == "proposal sent":
+        assert "--changes <numbers>" in out and "--changes 1,3" not in out
+    elif stage == "proposal approved":
+        assert "job approve" not in out
 
 
 def test_next_asks_for_the_posting_text(ready, capsys):
@@ -289,11 +346,17 @@ def test_old_names_are_hidden_from_the_help(capsys):
     assert "Review changes" in out and "Check filled form" in out and "typical flow" in out
 
 
-def test_old_guard_and_new_guard(monkeypatch):
-    seen = []
-    monkeypatch.setattr(guard, "run", lambda argv: seen.append(argv) or 0)
-    assert run("guard", "--all") == 0 and run("dev", "guard", "--help") == 0
-    assert seen == [["--all"], ["--help"]]
+@pytest.mark.parametrize("prefix", [("guard",), ("dev", "guard"), ("--debug", "guard"),
+                                    ("dev", "--debug", "guard"), ("--debug", "dev", "guard")])
+def test_old_guard_and_new_guard(ready, monkeypatch, capsys, prefix):
+    ready.blocklist_path.write_text("privateword", encoding="utf-8")
+    monkeypatch.setattr(guard, "staged_files", lambda: [("a.txt", "privateword")])
+    monkeypatch.setattr(guard, "tracked_files", lambda: [("b.txt", "public")])
+    assert run(*prefix, "--staged") == 1
+    assert "BLOCKED" in capsys.readouterr().err
+    assert run(*prefix, "--all") == 0
+    assert run(*prefix, "--help") == 0
+    assert "--message-file" in capsys.readouterr().out
 
 
 def test_every_argument_has_help_and_every_command_an_example():
@@ -399,7 +462,9 @@ def test_guard_with_an_empty_blocklist_checks_contact_data(ready, tmp_path, caps
     assert "contact: email" in capsys.readouterr().err
 
 
-def test_install_hooks_dry_run_and_uninstall_change_nothing(capsys):
+def test_install_hooks_dry_run_and_uninstall_change_nothing(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: cli.subprocess.CompletedProcess(a, 0, ".git"))
     assert run("dev", "install-hooks", "--dry-run") == 0
     assert "would install" in capsys.readouterr().out
     assert run("install-hooks", "--uninstall", "--dry-run") == 0
@@ -414,11 +479,15 @@ class Tty(io.StringIO):
 
 def test_colour_only_on_a_terminal_and_never_with_no_color(monkeypatch):
     monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm")
     monkeypatch.setattr(ui, "_enable_windows", lambda: True)
     assert ui.word("ERROR", stream=Tty()) == "\033[31mERROR\033[0m"
     assert ui.word("OK", stream=Tty()).startswith("\033[32m")
     assert ui.word("NEEDS YOU", stream=Tty()).startswith("\033[33m")
     assert ui.word("ERROR", stream=io.StringIO()) == "ERROR"  # not a terminal
+    monkeypatch.setenv("TERM", "dumb")
+    assert ui.word("ERROR", stream=Tty()) == "ERROR"
+    monkeypatch.setenv("TERM", "xterm")
     monkeypatch.setenv("NO_COLOR", "1")
     assert ui.word("ERROR", stream=Tty()) == "ERROR"
 

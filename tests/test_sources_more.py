@@ -306,6 +306,55 @@ def test_run_complete_workday_board_still_closes_missing_leads(conn):
     assert conn.execute("SELECT stage FROM leads WHERE key LIKE '%:R100'").fetchone()[0] == "closed"
 
 
+@pytest.mark.parametrize("total,count", [(2, 1), (2, 2), (None, 0), (3, 0)])
+def test_workday_unconfirmed_inventory_never_closes_leads(conn, total, count):
+    _old_lead(conn, "R100")
+    post = wd_post("/job/X/Clerk_R200", "Clerk", "R200")
+    data = {"jobPostings": [post] * count}  # duplicate paths do not count as two openings
+    if total is not None:
+        data["total"] = total
+    config = discover.Config([Target("Northwind", workday=NW_SITE)])
+    listing = (f"{NW_API}/jobs", wd_search()[1])
+    result = discover.run(conn, config, fetcher({listing: data}), today=TODAY)
+    assert not result.closed and result.boards[0].partial and not result.boards[0].complete
+    assert len(result.boards[0].found) == min(count, 1)
+
+
+def test_workday_explicit_empty_list_is_complete():
+    assert sources.workday(fetcher({wd_search(): {"total": 0, "jobPostings": []}}), WD_SITE) == ([], True, "")
+
+
+def test_workday_cap_and_blank_details_are_flagged(monkeypatch):
+    monkeypatch.setattr(sources, "WORKDAY_MAX_DETAILS", 2)
+    f = fetcher(nw_pages(second={"jobPostingInfo": {}}))
+    found, complete, partial = sources.workday(f, NW_SITE)
+    assert not complete and "2 post page(s) not read" in partial
+    assert found[1].text_missing and "limit" in found[2].text_missing
+    assert not any("R300103" in call[1] for call in f.opener.calls)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_workday_defer_fit_until_text_recovers(conn, legacy):
+    config = discover.Config([Target("Northwind", workday=NW_SITE)])
+    scored = []
+
+    def fit(post):
+        scored.append(post.job_id)
+        return "high", "android", "sample", True, ""
+
+    first = discover.run(conn, config, fetcher(nw_pages()), fit_fn=fit, today=TODAY)
+    assert scored == ["R300101"] and first.fit_checked == 1
+    if legacy:  # A previous version scored a refused detail and left a warning with that score.
+        conn.execute("UPDATE leads SET fit='low', variant='ai', fit_reason='stale' WHERE key LIKE '%:R300102'")
+    ok = {"jobPostingInfo": {"jobDescription": ANDROID_TEXT}}
+    again = discover.run(conn, config, fetcher(nw_pages(second=ok, third=ok)), fit_fn=fit, today=TODAY)
+    assert again.fit_reused == 1 and sorted(scored) == ["R300101", "R300102", "R300103"]
+    assert all(l.fit == "high" and l.fit_reason == "sample" for l in again.kept)
+    interrupted = discover.run(conn, config, fetcher(nw_pages()), fit_fn=fit, today=TODAY)
+    assert interrupted.fit_reused == 1 and not interrupted.fit_checked
+    assert all(not l.fit for l in interrupted.kept if l.found.text_missing)
+
+
 def test_workday_host_gets_a_longer_pause():
     waits = []
     f = sources.Fetcher(delay=1.0, opener=opener({}), sleep=waits.append)

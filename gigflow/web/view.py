@@ -82,9 +82,10 @@ def status(stage: str, *, skipped: bool = False, has_package: bool = False, elig
         return out(label, OUTCOME_TONES[stage], "applied")
     if needs_text:
         return out("Paste the posting text", "attention", "needs")
+    if stage in ("analysis", "proposal sent") and has_package and eligible is False:
+        label = "Not eligible"
+        return out("Not eligible: skip it", "blocked", "needs")
     if stage == "proposal sent" and has_package:
-        if eligible is False:
-            return out("Not eligible: skip it", "blocked", "needs")
         step = "Review the package" if not changes else f"Review {changes} change{'' if changes == 1 else 's'}"
         if open_answers:
             step += f" · {open_answers} answer{' needs' if open_answers == 1 else 's need'} you"

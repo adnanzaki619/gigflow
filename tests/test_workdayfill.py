@@ -157,13 +157,12 @@ def test_the_filler_stops_on_the_review_page_and_never_submits():
     assert page.at == 4  # on the review page, its Submit untouched
 
 
-def test_a_dry_run_stops_on_the_first_step_with_a_question_only_he_answers():
-    page = WorkdayPage(STEPS)
-    r = workdayfill.fill_workday(page, {}, PROFILE, NOW, review(dry_run=True))
-    assert r.steps == [{"step": "My Information", "filled": r.steps[0]["filled"], "stops": r.steps[0]["stops"],
-                        "outcome": "stopped"}]
-    assert "How Did You Hear About Us?" in r.stops[-1]["why"] and "previously worked" in r.stops[-1]["why"]
-    assert page.calls and not any(c[0] == "next" for c in page.calls)
+@pytest.mark.parametrize("answers", [{}, APPROVED])
+def test_workday_dry_run_never_writes_or_advances(answers):
+    page = WorkdayPage(STEPS, optional_terms=True)
+    with pytest.raises(fill.FillError, match="Workday dry runs"):
+        workdayfill.fill_workday(page, answers, PROFILE, NOW, review(dry_run=True))
+    assert page.calls == [] and page.at == 0
 
 
 def test_a_step_that_does_not_move_on_is_reported():
@@ -184,7 +183,14 @@ def test_prepare_plan_and_run_fill_for_workday(tmp_path):
     conn.execute("INSERT INTO applications (id, posting_id, stage) VALUES (?, ?, 'proposal sent')", (APP_ID, APP_ID))
     with pytest.raises(fill.FillError, match="only after the PDF is approved"):
         fill.prepare_plan(conn, folder, APP_ID, PROFILE, NOW, dry_run=False)
-    board, url, _, plan = fill.prepare_plan(conn, folder, APP_ID, PROFILE, NOW, dry_run=True)
+    with pytest.raises(fill.FillError, match="Workday dry runs"):
+        fill.run_fill(conn, tmp_path / "data", folder, APP_ID, PROFILE, dry_run=True, now=NOW,
+                      open_page=lambda *a, **kw: pytest.fail("must not open a browser"))
+    assert not (tmp_path / "data").exists()
+    conn.execute("UPDATE applications SET stage = ?", (fill.READY_STAGE,))
+    (folder / "answers.json").write_text('{"approved": true}', encoding="utf-8")
+    (folder / "final.pdf").touch()
+    board, url, _, plan = fill.prepare_plan(conn, folder, APP_ID, PROFILE, NOW, dry_run=False)
     assert (board, url, plan) == ("workday", JOB + "/apply/applyManually", {})
     page = WorkdayPage(["signin"])
 
@@ -193,7 +199,7 @@ def test_prepare_plan_and_run_fill_for_workday(tmp_path):
         yield page
 
     lines = []
-    r, path = fill.run_fill(conn, tmp_path / "data", folder, APP_ID, PROFILE, dry_run=True, keep_open=False, now=NOW,
+    r, path = fill.run_fill(conn, tmp_path / "data", folder, APP_ID, PROFILE, dry_run=False, keep_open=False, now=NOW,
                             open_page=open_page, log=lines.append)
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["board"] == "workday" and saved["steps"][0]["outcome"] == "sign-in"
@@ -219,7 +225,7 @@ def chrome_page():
 def test_a_step_in_chrome_fills_listbox_buttons_and_clicks_only_save_and_continue(chrome_page):
     chrome_page.goto((PAGES / "step3-application-questions.html").resolve().as_uri())
     page = fill.PlaywrightPage(chrome_page)
-    r = workdayfill.fill_workday(page, {}, PROFILE, NOW, review(dry_run=True))
+    r = workdayfill.fill_workday(page, {}, PROFILE, NOW, review())
     got = {f.label: (f.status, f.actual) for f in r.fields}
     assert got["Are you legally authorized to work in Canada?"] == ("filled", "Yes")
     assert got["Will you now or in the future require sponsorship to work in Canada?"] == ("filled", "No")
@@ -229,7 +235,7 @@ def test_a_step_in_chrome_fills_listbox_buttons_and_clicks_only_save_and_continu
 
 def test_the_review_page_in_chrome_is_left_for_his_submit(chrome_page):
     chrome_page.goto((PAGES / "review.html").resolve().as_uri())
-    r = workdayfill.fill_workday(fill.PlaywrightPage(chrome_page), {}, PROFILE, NOW, review(dry_run=True))
+    r = workdayfill.fill_workday(fill.PlaywrightPage(chrome_page), {}, PROFILE, NOW, review())
     assert r.steps == [{"step": "Review", "filled": 0, "stops": 0, "outcome": "review"}]
     assert chrome_page.evaluate("document.body.dataset.clicked || 'none'") == "none"
     key = chrome_page.evaluate("(() => { const b = document.querySelector('[data-automation-id=pageFooterNextButton]');"

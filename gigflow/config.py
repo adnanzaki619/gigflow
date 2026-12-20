@@ -94,6 +94,17 @@ def config_file_path(env: Mapping[str, str] | None = None) -> Path:
     return DEFAULT_CONFIG_FILE
 
 
+def file_paths(config_file: Path) -> tuple[str, str]:
+    """Read the two configured paths independently of whether either directory still exists."""
+    with config_file.open("rb") as f:
+        try:
+            data = tomllib.load(f)
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"Settings file {config_file} is not valid TOML: {e}") from None
+    return (str(data.get("data_dir", "")).strip(),
+            str(data.get("workspace", "") or data.get("job_search_root", "")).strip())
+
+
 def load_settings(env: Mapping[str, str] | None = None, config_file: Path | None = None) -> Settings:
     env = os.environ if env is None else env
     root, root_name = _env(env, WORKSPACE_ENV_VAR)
@@ -105,13 +116,7 @@ def load_settings(env: Mapping[str, str] | None = None, config_file: Path | None
     if config_file is None:
         config_file = config_file_path(env)
     if config_file.is_file():
-        with config_file.open("rb") as f:
-            try:
-                data = tomllib.load(f)
-            except tomllib.TOMLDecodeError as e:
-                raise ConfigError(f"Settings file {config_file} is not valid TOML: {e}") from None
-        raw = str(data.get("data_dir", "")).strip()
-        file_root = str(data.get("workspace", "") or data.get("job_search_root", "")).strip()
+        raw, file_root = file_paths(config_file)
         origin = root_name if root else str(config_file)
         search_root = _checked_root(root or file_root, origin)
         ws_from = (f"env {root_name}" if root else f"config {config_file}") if search_root else ""

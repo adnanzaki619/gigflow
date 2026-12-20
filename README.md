@@ -70,15 +70,19 @@ what reaches an employer.
 
 ## Quick start
 
-Needs Python 3.12 or newer. Everything below runs on made-up sample data: no model call, no network, no private
-data.
+Needs Python 3.12 or newer. Use a fresh PowerShell window. After installation the demo runs offline with
+made-up data and no model calls. The temporary settings below apply only to this shell.
 
 ```powershell
 git clone https://github.com/adnanzaki619/gigflow.git
 cd gigflow
 py -3 -m venv .venv
-.venv\Scripts\python -m pip install -e .      # or: pipx install .
-.venv\Scripts\gigflow init                     # data folder, sample profile, database, sample workspace, ~/.gigflow.toml
+.venv\Scripts\python -m pip install -e .
+$demo = Join-Path $env:TEMP ("gigflow-" + [guid]::NewGuid())
+$env:GIGFLOW_CONFIG = Join-Path $demo "demo.toml"
+$env:GIGFLOW_DATA = Join-Path $demo "data"
+$env:GIGFLOW_WORKSPACE = Join-Path $demo "workspace"
+.venv\Scripts\gigflow init --data $env:GIGFLOW_DATA --workspace $env:GIGFLOW_WORKSPACE
 .venv\Scripts\gigflow doctor                   # OK / MISSING / OPTIONAL per item, then the next command
 .venv\Scripts\gigflow eval                     # the evals on the public sample set
 .venv\Scripts\gigflow rag screen reader accessibility
@@ -88,8 +92,8 @@ Expected output (shortened):
 
 ```text
 > gigflow doctor
-  OK       data folder   C:\Users\you\gigflow-data  (from config C:\Users\you\.gigflow.toml)
-  OK       workspace     C:\Users\you\gigflow-data\workspace  (from config ...)
+  OK       data folder   ...\data       (from env GIGFLOW_DATA)
+  OK       workspace     ...\workspace  (from env GIGFLOW_WORKSPACE)
   OPTIONAL build tools   ...\workspace\tools  not in this repository: intake, prepare, approve need them
 Ready. Next: gigflow eval, then gigflow rag <words> (intake needs the build tools: OPTIONAL above)
 > gigflow eval
@@ -110,12 +114,19 @@ guard). The older flat names (`gigflow fit`, `gigflow eval`, ...) still work.
 The full pipeline (`job intake`, `job prepare`, `job approve`) needs the `claude` CLI and the PowerShell resume
 build tools of my own setup, which are not in this repository (see Limitations); `doctor` says whether they are
 there. The form filler needs `pip install -e ".[fill]"` and an installed Chrome.
+Enter reference details yourself. Workday does not support `fill --dry-run`. GigFlow stops before opening
+the browser for a Workday dry run.
 
-**Your own data.** `gigflow init --data <folder> --workspace <folder>` (both outside the repository) writes
-`~/.gigflow.toml`; the environment variables `GIGFLOW_DATA` and `GIGFLOW_WORKSPACE` win over it (the older
-`GIGFLOW_SEARCH_ROOT` still works). The data folder holds `gigflow.sqlite3`, `profile.yaml` (contact data and
-standing answers; init copies `examples/sample-profile.yaml`) and `blocklist.txt`. Then `gigflow dev
-install-hooks` installs the privacy guard (`--dry-run` shows what it would do).
+**Your own data.** Close the demo shell. In a new shell, run `gigflow init --data <folder> --workspace <folder>`
+with both folders outside the repository. This sets missing paths in `~/.gigflow.toml`. To replace existing
+paths, check the intended destinations first and add `--force` to the command with the new paths.
+When using `GIGFLOW_DATA`, also set `GIGFLOW_WORKSPACE` (or `GIGFLOW_SEARCH_ROOT`) because GigFlow ignores
+file settings in that mode.
+
+Run `gigflow doctor` to verify the active data folder and workspace. Replace the sample contact details and
+standing answers in `profile.yaml` and add private terms to `blocklist.txt`. An empty blocklist checks only
+the profile's contact details. Restore any lost blocklist before using `init` again. Run
+`gigflow dev install-hooks` to install the privacy guard (`--dry-run` previews the changes).
 
 ## For contributors
 

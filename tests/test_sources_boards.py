@@ -120,6 +120,28 @@ def test_rippling_lists_and_reads_only_wanted_posts():
     assert f"{RIPPLING}/11111111-2222-4333-8444-555555555552" not in [c[1] for c in f.opener.calls]
 
 
+@pytest.mark.parametrize("status", [429, 503])
+def test_rippling_partial_detail_retains_list_and_respects_refusal(status):
+    jobs = fixture("rippling-jobs.json")
+    f = fetcher({RIPPLING: jobs, f"{RIPPLING}/{RIP_ANDROID}": fixture("rippling-detail.json"),
+                 f"{RIPPLING}/{jobs[1]['uuid']}": status, f"{RIPPLING}/{RIP_AI}": fixture("rippling-detail.json")})
+    [board] = read_target(f, Target("Acme", rippling="acmeco"))
+    assert not board.complete and board.partial and not board.error
+    android, middle, last = board.found
+    assert "Kotlin" in android.text and str(status) in middle.text_missing
+    assert (f"{RIPPLING}/{RIP_AI}" in [c[1] for c in f.opener.calls]) == (status == 503)
+    if status == 429:
+        assert last.text_missing and "429" in board.partial
+    else:
+        assert "Kotlin" in last.text
+
+
+def test_rippling_empty_detail_is_partial():
+    f = fetcher({RIPPLING: fixture("rippling-jobs.json")[:1], f"{RIPPLING}/{RIP_ANDROID}": {}})
+    [board] = read_target(f, Target("Acme", rippling="acmeco"))
+    assert board.found[0].text_missing and board.partial and not board.complete
+
+
 def test_rippling_answer_wrapped_in_items():
     found = rippling(fetcher({RIPPLING: {"items": fixture("rippling-jobs.json")}}), "acmeco", "Acme Co", want=lambda t: False)
     assert len(found) == 3 and {x.company for x in found} == {"Acme Co"}

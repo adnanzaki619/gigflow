@@ -69,7 +69,7 @@ def list_jobs(conn: sqlite3.Connection, jobs_dir: Path, data_dir: Path | None = 
         # Intake ran but posting.md has no text: he pastes it in, then `gigflow retry <id>` carries on.
         job["needs_text"] = r["stage"] == "intake" and r["next_action"] == NEXT_TEXT
         job["retry_command"] = f"gigflow retry {r['id']}" if job["needs_text"] else ""
-        package: dict[str, Any] = _load(folder / "review1.json") if job["needs_review"] else {}
+        package = _load(folder / "review1.json") if has_package and r["stage"] in ("analysis", REVIEW_STAGE) else {}
         review2 = load_review2(data_dir, r["id"]) if r["stage"] == "pdf approved" else None
         job.update(view.status(r["stage"], skipped=job["skipped"], has_package=has_package,
                                eligible=package.get("eligible"), needs_text=job["needs_text"], review2=review2,
@@ -126,7 +126,8 @@ def load_review2(data_dir: Path | None, app_id: str) -> dict[str, Any] | None:
 def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: Path | None = None) -> dict[str, Any]:
     """Everything the job page shows: the facts of the job (database), its Review 1 package if there is one
     (`has_package`), where it stands (`status`) and what it asks of him (`needs`)."""
-    folder = job_folder(jobs_dir, app_id)
+    if not valid_id(app_id):
+        raise DataError("Not a job id.")
     row = conn.execute(
         "SELECT a.stage, a.result, a.next_action, a.pdf_approved_on, a.applied_on, a.notes, a.fit, a.variant, "
         "COALESCE(p.company, '') AS company, COALESCE(p.title, '') AS title, COALESCE(p.location, '') AS location, "
@@ -134,6 +135,9 @@ def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: P
         "WHERE a.id = ?", (app_id,)).fetchone()
     if row is None:
         raise DataError("The job is not in the database.")
+    folder = Path(jobs_dir) / app_id
+    if not folder.is_dir() and row["stage"] not in (records.APPLIED, *records.OUTCOMES):
+        raise DataError("No such job folder.")
     card = _load(folder / "review1.json")
     card["has_package"] = bool(card.get("job"))
     if card["has_package"]:
