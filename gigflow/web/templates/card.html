@@ -97,7 +97,7 @@
   {% if r.url %}<p><a class="text-link" href="{{ r.url if r.url.startswith('https://') else '#' }}" target="_blank" rel="noopener noreferrer">Open the application form<span class="visually-hidden"> (opens in a new tab)</span></a></p>{% endif %}
   {% if r.files %}<h3>Attach yourself</h3><ul>{% for f in r.files %}<li>{{ f.label }}: <code>{{ f.why }}</code></li>{% endfor %}</ul>{% endif %}
   {% if r.consent %}<h3>Consent boxes (your Submit accepts them)</h3><ul>{% for x in r.consent %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
-  {% if r.needs %}<h3>Needs you on the form ({{ r.needs|length }})</h3><ul>{% for x in r.needs %}<li><strong>{{ x.kind|capitalize }}</strong>: {{ x.label }}: {{ x.why }}</li>{% endfor %}</ul>{% endif %}
+  {% if r.needs %}<h3>Needs you on the form ({{ r.needs|length }})</h3><ul>{% for x in r.needs %}<li><strong>{{ x.label }}</strong>{% if x.why %}: {{ x.why }}{% endif %}</li>{% endfor %}</ul>{% endif %}
   <details open><summary>Field by field ({{ r.fields|length }})</summary>
     <table class="check"><thead><tr><th>Field</th><th>Decided</th><th>The page shows</th><th>Status</th></tr></thead><tbody>
     {% for f in r.fields %}<tr class="st-{{ f.status }}"><td>{{ f.label }}{{ ' *' if f.required }}</td><td>{{ f.expected }}</td><td>{{ f.actual }}</td><td>{{ {'filled': 'Filled', 'mismatch': 'Differs', 'stopped': 'Left for you', 'left': 'Empty by decision'}.get(f.status, f.status) }}{% if f.why %}: {{ f.why }}{% endif %}</td></tr>{% endfor %}
