@@ -58,12 +58,20 @@ def test_message_file(tmp_path, private):
     assert guard.run(["--message-file", str(msg)]) == 1
 
 
-def test_missing_blocklist_checks_contact_data_only(tmp_path, private, capsys):
+def test_missing_blocklist_refuses(tmp_path, private, capsys):
     (private / "blocklist.txt").unlink()
     f = tmp_path / "x.txt"
     f.write_text("hi\n", encoding="utf-8")
-    assert guard.run([str(f)]) == 0  # before: every commit failed until a blocklist existed
-    assert "no blocklist" in capsys.readouterr().err
+    assert guard.run([str(f)]) == 1  # a configured data folder without its blocklist never passes quietly
+    err = capsys.readouterr().err
+    assert "Blocklist not found" in err and "gigflow init" in err
+
+
+def test_empty_blocklist_checks_contact_data_only(tmp_path, private):
+    (private / "blocklist.txt").write_text("", encoding="utf-8")
+    f = tmp_path / "x.txt"
+    f.write_text("hi\n", encoding="utf-8")
+    assert guard.run([str(f)]) == 0
 
 
 def test_not_configured_skips(tmp_path, monkeypatch):

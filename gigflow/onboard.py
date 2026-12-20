@@ -189,8 +189,9 @@ def checks() -> tuple[list[Check], str, bool]:
         dbp = s.db_path
         out.append(Check("OK" if dbp.is_file() else "MISSING", "database", str(dbp)))
         bl = s.blocklist_path
-        out.append(Check("OK" if bl and bl.is_file() else "OPTIONAL", "blocklist", str(bl),
-                         "" if bl and bl.is_file() else "the privacy guard checks contact data only"))
+        out.append(Check("OK" if bl and bl.is_file() else "MISSING", "blocklist", str(bl),
+                         "" if bl and bl.is_file() else "the privacy guard refuses commits until it exists "
+                                                        "(gigflow init makes an empty one)"))
     ws = s.job_search_root
     if ws is None:
         out.append(Check("MISSING", "workspace", "not set", "gigflow init makes one with the sample kit"))

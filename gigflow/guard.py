@@ -71,14 +71,16 @@ def contact_rules(terms: dict[str, str]) -> list[Rule]:
 
 
 def load_rules(settings: Settings, say=None) -> list[Rule]:
-    """The blocklist terms and the contact data of the profile. Without a blocklist, the contact data only."""
+    """The blocklist terms and the contact data of the profile.
+
+    A configured private data folder without its blocklist is an error, not a quieter check: a moved or renamed
+    blocklist must never let private names through unnoticed. `gigflow init` creates an empty blocklist.
+    """
     blocklist = settings.blocklist_path
-    rules: list[Rule] = []
     if blocklist is None or not blocklist.is_file():
-        if say:
-            say(f"privacy guard: no blocklist ({blocklist}), checking contact data only")
-    else:
-        rules = parse_blocklist(blocklist.read_text(encoding="utf-8"))
+        raise ConfigError(f"Blocklist not found: {blocklist}. Restore it, or run `gigflow init` to create an "
+                          "empty one (an empty blocklist checks contact data only).")
+    rules = parse_blocklist(blocklist.read_text(encoding="utf-8"))
     if settings.profile_path.is_file():
         rules += contact_rules(contact_terms(load_profile(settings.profile_path)))
     return rules

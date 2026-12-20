@@ -386,8 +386,8 @@ def test_eval_summary_shows_a_failed_threshold():
 
 # --- guard, hooks, colour --------------------------------------------------------------------------
 
-def test_guard_without_a_blocklist_checks_contact_data_only(ready, tmp_path, capsys):
-    ready.blocklist_path.unlink()
+def test_guard_with_an_empty_blocklist_checks_contact_data(ready, tmp_path, capsys):
+    ready.blocklist_path.write_text("", encoding="utf-8")
     clean, leak = tmp_path / "clean.txt", tmp_path / "leak.txt"
     clean.write_text("nothing private here\n", encoding="utf-8")
     from gigflow.profile import contact_terms, load_profile
@@ -395,7 +395,6 @@ def test_guard_without_a_blocklist_checks_contact_data_only(ready, tmp_path, cap
     email = contact_terms(load_profile(ready.profile_path))["email"]
     leak.write_text(f"mail me at {email}\n", encoding="utf-8")
     assert guard.run([str(clean)]) == 0
-    assert "no blocklist" in capsys.readouterr().err
     assert guard.run([str(leak)]) == 1
     assert "contact: email" in capsys.readouterr().err
 

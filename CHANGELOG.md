@@ -25,8 +25,8 @@ One entry per finished milestone, newest first.
   `eval` prints a four-line PASS/FAIL summary against the thresholds (tables with `--verbose` or `--report
   FILE.md`; CI keeps the tables with `--verbose`); model commands print step lines ("[1/1] fit (one model call) ...
   done 12s") and a Next line; paths relative to the workspace or data folder (full paths in doctor); colour (red
-  ERROR, yellow NEEDS YOU, green OK) only on a terminal and never with `NO_COLOR`. The privacy guard without a
-  blocklist checks contact data only (before, every commit failed); `install-hooks --dry-run` and `--uninstall`
+  ERROR, yellow NEEDS YOU, green OK) only on a terminal and never with `NO_COLOR`. The privacy guard still refuses a
+  commit when the data folder has no blocklist, now with a hint to restore it or run `gigflow init`; `install-hooks --dry-run` and `--uninstall`
   (it now installs into the common git folder, so worktrees share the hooks). `intake` says the PowerShell build
   tools are not in this repository instead of "Tool not found". Tests no longer read the settings of the machine
   they run on.
