@@ -468,13 +468,15 @@ def cmd_discover(a: argparse.Namespace) -> int:
 
 def cmd_import_tracker(a: argparse.Namespace) -> int:
     n = tracker.import_csv(_conn(), a.csv)
-    print(f"imported {n} rows")
+    side = tracker.dismissed_path(a.csv)
+    print(f"imported {n} rows" + (f", and the leads marked Not interested from {side.name}" if side.is_file() else ""))
     return 0
 
 
 def cmd_export_tracker(a: argparse.Namespace) -> int:
     n = tracker.export_csv(_conn(), a.csv)
-    print(f"exported {n} rows to {a.csv}")
+    side = tracker.dismissed_path(a.csv)
+    print(f"exported {n} rows to {a.csv}" + (f"; leads marked Not interested: {side.name}" if side.is_file() else ""))
     return 0
 
 

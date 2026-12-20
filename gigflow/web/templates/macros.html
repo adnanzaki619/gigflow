@@ -2,3 +2,29 @@
 {% macro command(text) -%}
 <span class="cmd"><code>{{ text }}</code><button type="button" class="btn ghost copy" data-copy="{{ text }}" hidden>Copy command</button></span>
 {%- endmacro %}
+
+{# Where the background prepare of a lead stands: one Callout (running, ready, or stopped with an error). #}
+{% macro prep_callout(prep, more=True) -%}
+{% if prep.state == 'running' %}
+<div class="callout info" role="status">
+  <strong>Preparing {{ prep.company }}: {{ prep.title }}</strong>
+  <div>{{ prep.step }}.</div>
+  <div class="meta">Running for {{ prep.elapsed() }}. This takes a few minutes; you can leave this page.</div>
+  {% if more %}<a class="text-link" href="/leads/prepare">See progress</a>{% endif %}
+</div>
+{% elif prep.state == 'done' %}
+<div class="callout {{ 'warn' if prep.note else 'ok' }}" role="status">
+  <strong>{{ 'Needs you: ' if prep.note }}{{ prep.company }} is in your queue</strong>
+  <div>{{ prep.note or 'The package is made: review the changes on the job page.' }}</div>
+  <div class="meta">Took {{ prep.elapsed() }}.</div>
+  <a class="btn" href="/job/{{ prep.app_id }}">Open the job</a>
+</div>
+{% else %}
+<div class="callout error" role="status">
+  <strong>Preparing {{ prep.company }} stopped</strong>
+  <div>{{ prep.error }}</div>
+  {% if prep.app_id %}<div class="meta">The job was made before it stopped; run <code>gigflow prepare {{ prep.app_id }}</code> on your computer to try again.</div>
+  <a class="btn" href="/job/{{ prep.app_id }}">Open the job</a>{% endif %}
+</div>
+{% endif %}
+{%- endmacro %}

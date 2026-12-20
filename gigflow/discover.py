@@ -38,6 +38,7 @@ FIT_ORDER = {"high": 0, "medium": 1, "low": 2, "": 3}
 FULL_BOARDS = ("greenhouse", "ashby", "lever", "jazzhr", "smartrecruiters", "workday", "workable", "recruitee", "bamboohr",
                "rippling")
 OPEN_LEAD = ("new", "kept")
+DISMISSED = "not interested (dashboard), since"
 DONE_STAGES = ("applied", "interview", "offer", "rejected", "withdrawn", "closed")
 
 
@@ -307,21 +308,30 @@ def _neg_day(day: str) -> int:
 def save_lead(conn: sqlite3.Connection, lead: Lead, today: str) -> None:
     f, v = lead.found, lead.verdict
     stage = "handled" if lead.handled else ("kept" if v.keep else "dropped")
-    reason = f"in the tracker or database: {lead.handled}" if lead.handled else v.reason
+    reason = (lead.handled if lead.handled.startswith(DISMISSED) else f"in the tracker or database: {lead.handled}") \
+        if lead.handled else v.reason
+    r = v.pay_range
     conn.execute(
         """INSERT INTO leads (key, source, board, company, title, url, location, remote_rule, level, posted, kind,
-             fit, variant, fit_reason, blockers, stage, reason, first_seen, last_seen)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             fit, variant, fit_reason, blockers, stage, reason, first_seen, last_seen, pay, pay_top)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(key) DO UPDATE SET company=excluded.company, title=excluded.title, url=excluded.url,
              location=excluded.location, remote_rule=excluded.remote_rule, level=excluded.level, posted=excluded.posted,
              kind=excluded.kind, fit=CASE WHEN excluded.fit != '' THEN excluded.fit ELSE leads.fit END,
              variant=CASE WHEN excluded.fit != '' THEN excluded.variant ELSE leads.variant END,
              fit_reason=CASE WHEN excluded.fit != '' THEN excluded.fit_reason ELSE leads.fit_reason END,
              blockers=excluded.blockers, stage=excluded.stage, reason=excluded.reason,
-             last_seen=excluded.last_seen, closed_on=''""",
+             last_seen=excluded.last_seen, closed_on='', pay=excluded.pay, pay_top=excluded.pay_top""",
         (f.key, f.source, f.board, f.company, f.title, f.url, f.location, v.remote_rule, v.level, f.posted, v.kind,
-         lead.fit, lead.variant, lead.fit_reason, "; ".join(lead.blockers), stage, reason, today, today),
+         lead.fit, lead.variant, lead.fit_reason, "; ".join(lead.blockers), stage, reason, today, today,
+         r.label if r else (v.pay or ""), r.yearly_high if r else 0),
     )
+
+
+def dismissed(conn: sqlite3.Connection) -> dict[str, str]:
+    """Leads he marked "Not interested" on the dashboard: key -> the reason a run gives them (they stay out)."""
+    return {r["key"]: f"{DISMISSED} {r['dismissed_on']}"
+            for r in conn.execute("SELECT key, dismissed_on FROM leads WHERE dismissed_on != ''")}
 
 
 def close_missing(conn: sqlite3.Connection, source: str, board: str, seen: set[str], today: str) -> int:
@@ -431,6 +441,7 @@ def run(
     wanted = {norm(x) for x in only}
     targets = [t for t in config.targets if not wanted or norm(t.name) in wanted]
     known = load_known(conn, tracker_csv)
+    not_wanted = dismissed(conn)
     marks = company_marks(conn, fetcher, targets, today, config.a16z)
     leads: list[Lead] = []
     boards: list[sources.BoardResult] = []
@@ -465,7 +476,7 @@ def run(
                     verdict = filters.Verdict(False, filters.EXCLUDED)
                 else:
                     verdict = filters.judge(found, config.rules, target.sponsors)
-                lead = Lead(found, verdict, known.match(found), blockers=list(verdict.blockers),
+                lead = Lead(found, verdict, known.match(found) or not_wanted.get(found.key, ""), blockers=list(verdict.blockers),
                             rank=config.rules.kind_rank(verdict.kind),
                             growth=marks.get(target.name, "") or (HN_MARK if target is HN_TARGET else ""))
                 if note and lead.kept:

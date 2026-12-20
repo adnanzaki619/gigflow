@@ -3,6 +3,9 @@
 Every page is plain HTML (no external script, font or CDN). Actions are POST forms that redirect back to the
 card, so a page reload never repeats an action. Approving calls `review.run_approve` (or the function given
 to `create_app`), the same code as `gigflow approve`. Nothing here opens a browser, fills a form or submits.
+
+The Leads tab lists what `gigflow discover` found; "Prepare this one" runs intake and the package in a background
+thread (prepare.py), one run at a time, after a page that says it makes model calls.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import db, fill, records, review
 from ..build import Runner
 from ..fit import FitError
-from . import auth, data, icons, view
+from . import auth, data, icons, leads, prepare, view
 
 log = logging.getLogger("gigflow.web")
 HERE = Path(__file__).resolve().parent
@@ -35,7 +38,9 @@ SECURITY_HEADERS = {
                               "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
+    # same-origin: no address goes to another site (the links to postings), and the dashboard's own forms keep their
+    # Origin header (with no-referrer, browsers send "Origin: null" on a form post and the check above refused it).
+    "Referrer-Policy": "same-origin",
 }
 
 Approver = Callable[..., Any]
@@ -51,8 +56,11 @@ class Dashboard:
     approver: Approver = review.run_approve
     runner: Runner | None = None     # for the approve code: the PowerShell caller (tests give a fake)
     data_dir: Path | None = None     # the private data folder (Review 2 files); default: the folder of the database
+    preparer: prepare.Preparer | None = None  # the background prepare of a lead; None: the button says how by hand
     flashes: dict[str, dict[str, Any]] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    prep: prepare.PrepRun | None = None      # the last background prepare (one at a time)
+    prep_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self) -> None:
         self.root = Path(self.root)
@@ -71,7 +79,9 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
     templates.env.tests["match_profile"] = lambda value: str(value).startswith("profile:")
     templates.env.globals.update(build_summary=view.build_summary, rejected_text=view.rejected_text,
                                  stage_label=view.stage_label, keyword_summary=view.keyword_summary,
-                                 fit_tones=view.FIT_TONES)
+                                 fit_tones=view.FIT_TONES, short_date=view.short_date,
+                                 outcome_labels=view.OUTCOME_LABELS, outcome_line=view.outcome_line,
+                                 history_line=view.history_line, history_date=view.history_date)
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
     # --- guards: token, same-origin posts, headers, errors without data in the log ---------------
@@ -81,7 +91,10 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         path = request.url.path
         if request.method == "POST":
             origin, site = request.headers.get("origin"), request.headers.get("sec-fetch-site", "")
-            if site == "cross-site" or (origin and urlsplit(origin).netloc != request.headers.get("host", "")):
+            # A browser may send "Origin: null" for its own form (an older page with no-referrer, a privacy mode):
+            # then only its Sec-Fetch-Site "same-origin" lets the post through.
+            same = origin == "null" and site == "same-origin"
+            if site == "cross-site" or (origin and not same and urlsplit(origin).netloc != request.headers.get("host", "")):
                 return _plain(403, "Not allowed from another site.")
         if dash.token and not path.startswith(("/static/", "/icon/", "/login")) and path != "/apple-touch-icon.png":
             given = request.query_params.get("token")
@@ -149,6 +162,13 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
     def flash(app_id: str, kind: str, text: str, lines: list[str] | None = None, undo: str = "") -> None:
         dash.flashes[app_id] = {"kind": kind, "text": text, "lines": lines or [], "undo": undo}
 
+    def leads_count() -> int:
+        conn = dash.conn()
+        try:
+            return leads.counts(conn)["total"]
+        finally:
+            conn.close()
+
     def redirect(app_id: str) -> RedirectResponse:
         return RedirectResponse(f"/job/{app_id}", status_code=303)
 
@@ -208,7 +228,113 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
             "show": show, "total": len(jobs),
             "needs_count": sum(1 for j in jobs if j["group"] == "needs"),
             "archived": sum(1 for j in jobs if j["group"] == "archived"),
+            "tab": "queue", "leads_total": leads_count(),
         })
+
+    # --- leads ---------------------------------------------------------------------------------------
+
+    def leads_back(fit: str = "", kind: str = "", sort: str = "") -> RedirectResponse:
+        query = "&".join(f"{k}={v}" for k, v in (("fit", fit), ("kind", kind), ("sort", sort)) if v)
+        return RedirectResponse("/leads" + (f"?{query}" if query else ""), status_code=303)
+
+    @app.get("/leads", response_class=HTMLResponse)
+    def leads_page(request: Request, fit: str = "", kind: str = "", sort: str = "fit"):
+        fit = fit if fit in leads.FITS else ""
+        sort = sort if sort in leads.SORTS else "fit"
+        conn = dash.conn()
+        try:
+            count = leads.counts(conn)
+            kind = kind if kind in {k for k, _, _ in count["kinds"]} else ""
+            rows = leads.list_leads(conn, fit=fit, kind=kind, sort=sort)
+        finally:
+            conn.close()
+        prep = dash.prep
+        show_prep = prep is not None and (prep.state == prepare.RUNNING or not prep.seen)
+        if prep is not None and prep.state != prepare.RUNNING:
+            prep.seen = True
+        return page(request, "leads.html", {
+            "leads": rows, "count": count, "fit": fit, "kind": kind, "sort": sort, "tab": "leads",
+            "leads_total": count["total"], "fits": leads.FITS, "fit_labels": leads.FIT_LABELS, "sorts": leads.SORTS,
+            "flash": dash.flashes.pop("leads", None), "prep": prep if show_prep else None,
+            "can_prepare": dash.preparer is not None,
+        })
+
+    def need_lead(conn, lead_id: int) -> dict[str, Any]:
+        try:
+            return leads.get(conn, lead_id)
+        except leads.LeadError as e:
+            raise HTTPException(404, str(e)) from None
+
+    @app.get("/leads/{lead_id}/prepare", response_class=HTMLResponse)
+    def prepare_confirm(request: Request, lead_id: int):
+        conn = dash.conn()
+        try:
+            lead = need_lead(conn, lead_id)
+        finally:
+            conn.close()
+        busy_run = dash.prep if dash.prep is not None and dash.prep.state == prepare.RUNNING else None
+        return page(request, "prepare.html", {"lead": lead, "busy_run": busy_run, "tab": "leads",
+                                              "leads_total": leads_count(), "can_prepare": dash.preparer is not None})
+
+    @app.post("/leads/{lead_id}/prepare")
+    def prepare_start(lead_id: int):
+        if dash.preparer is None:
+            raise HTTPException(404, "Preparing from the dashboard is not set up here: run gigflow prepare --url <link>.")
+        with dash.prep_lock:
+            if dash.prep is not None and dash.prep.state == prepare.RUNNING:
+                dash.flashes["leads"] = {"kind": "error", "text": f"Not started: {dash.prep.company} is still being "
+                                         "prepared. One at a time: wait until it is ready.", "lines": []}
+                return leads_back()
+            conn = dash.conn()
+            try:
+                lead = need_lead(conn, lead_id)
+            finally:
+                conn.close()
+            if not lead["open"] or not lead["link"]:
+                dash.flashes["leads"] = {"kind": "error", "lines": [], "text": "Not started: this lead is not open any "
+                                         "more, or it has no web link." if lead["link"] else
+                                         "Not started: this lead has no web link to read the posting from."}
+                return leads_back()
+            prepare.start(dash, lead)
+        return RedirectResponse("/leads/prepare", status_code=303)
+
+    @app.get("/leads/prepare", response_class=HTMLResponse)
+    def prepare_progress(request: Request):
+        prep = dash.prep
+        if prep is not None and prep.state != prepare.RUNNING:
+            prep.seen = True
+        return page(request, "progress.html", {"prep": prep, "tab": "leads", "leads_total": leads_count()})
+
+    @app.post("/leads/{lead_id}/dismiss")
+    def dismiss_lead(lead_id: int, fit: str = Form(""), kind: str = Form(""), sort: str = Form("")):
+        conn = dash.conn()
+        try:
+            try:
+                lead = leads.dismiss(conn, lead_id)
+            except leads.LeadError as e:
+                dash.flashes["leads"] = {"kind": "error", "text": f"Not changed: {e}", "lines": []}
+            else:
+                dash.flashes["leads"] = {"kind": "ok", "text": f"Not interested: {lead['company']}, {lead['title']}.",
+                                         "lines": ["It leaves the list, and the next discover run keeps it out."],
+                                         "undo": lead_id}
+        finally:
+            conn.close()
+        return leads_back(fit, kind, sort)
+
+    @app.post("/leads/{lead_id}/undismiss")
+    def undismiss_lead(lead_id: int, fit: str = Form(""), kind: str = Form(""), sort: str = Form("")):
+        conn = dash.conn()
+        try:
+            try:
+                lead = leads.undismiss(conn, lead_id)
+            except leads.LeadError as e:
+                dash.flashes["leads"] = {"kind": "error", "text": f"Not changed: {e}", "lines": []}
+            else:
+                dash.flashes["leads"] = {"kind": "ok", "text": f"Back in the list: {lead['company']}, {lead['title']}.",
+                                         "lines": []}
+        finally:
+            conn.close()
+        return leads_back(fit, kind, sort)
 
     @app.get("/job/{app_id}", response_class=HTMLResponse)
     def card(request: Request, app_id: str):
@@ -331,6 +457,75 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
                     return redirect(app_id)
                 flash(app_id, "ok", f"Recorded as sent. Follow-up on {rec.follow_up}.",
                       [f"Kept in {rec.folder.name}\\: {', '.join(rec.files) or 'nothing'}.", *rec.notes])
+                return redirect(app_id)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    @app.post("/job/{app_id}/applied")
+    def applied(app_id: str, applied_on: str = Form(""), note: str = Form("")):
+        """He applied by clicking Submit himself (with or without the form filler): the date and an optional note."""
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                try:
+                    rec = records.mark_applied(conn, dash.jobs_dir, dash.data_dir, app_id, applied_on=applied_on,
+                                               note=note)
+                except records.RecordError as e:
+                    flash(app_id, "error", f"Not recorded: {e}")
+                    return redirect(app_id)
+                lines = [f"Kept in {rec.folder.name}\\: {', '.join(rec.files)}."] if rec.files else []
+                flash(app_id, "ok", f"Recorded as applied. Follow up on {view.short_date(rec.follow_up)}.",
+                      [*lines, *rec.notes])
+                return redirect(app_id)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    @app.post("/job/{app_id}/follow-up")
+    def follow_up(app_id: str, follow_up: str = Form(""), clear: str = Form("")):
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                try:
+                    notes = records.set_follow_up(conn, dash.jobs_dir, app_id, None if clear else follow_up)
+                except records.RecordError as e:
+                    flash(app_id, "error", f"Not changed: {e}")
+                    return redirect(app_id)
+                flash(app_id, "ok", "No follow-up date now." if clear or not follow_up
+                      else f"Follow up on {view.short_date(follow_up)}.", notes)
+                return redirect(app_id)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    @app.post("/job/{app_id}/outcome")
+    def outcome(app_id: str, outcome: str = Form(""), on: str = Form("")):
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                try:
+                    notes = records.set_outcome(conn, dash.jobs_dir, app_id, outcome, on or None)
+                except records.RecordError as e:
+                    flash(app_id, "error", f"Not changed: {e}")
+                    return redirect(app_id)
+                text = {"applied": "Back to Applied: no answer yet.",
+                        "rejected": "Recorded: rejected. The job moves to Archived.",
+                        "withdrawn": "Recorded: withdrawn. The job moves to Archived."}.get(
+                    outcome, f"Recorded: {view.OUTCOME_LABELS.get(outcome, outcome).lower()}.")
+                flash(app_id, "ok", text, notes)
                 return redirect(app_id)
             finally:
                 conn.close()

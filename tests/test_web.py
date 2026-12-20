@@ -661,7 +661,16 @@ def test_a_post_from_another_site_is_refused(world, client):
     r = client.post(f"/job/{JOB}/skip", headers={"sec-fetch-site": "cross-site"})
     assert r.status_code == 403
     assert sql(world, "SELECT stage FROM applications WHERE id = ?", JOB)[0][0] == "proposal sent"
+    assert client.post(f"/job/{JOB}/skip", headers={"origin": "null"}).status_code == 403
+    assert client.post(f"/job/{JOB}/skip", headers={"origin": "null", "sec-fetch-site": "cross-site"}).status_code == 403
     assert client.post(f"/job/{JOB}/skip", headers={"origin": "http://testserver"}).status_code == 303
+
+
+def test_a_browser_form_post_on_the_dashboard_itself_is_allowed(world, client):
+    """What a browser sends for the dashboard's own form: Origin of the page, or "null" with Sec-Fetch-Site."""
+    assert client.get("/").headers["referrer-policy"] == "same-origin"  # keeps the Origin header on own posts
+    r = client.post(f"/job/{JOB}/skip", headers={"origin": "null", "sec-fetch-site": "same-origin"})
+    assert r.status_code == 303 and sql(world, "SELECT stage FROM applications WHERE id = ?", JOB)[0][0] == "closed"
 
 
 def test_a_foreign_host_header_is_refused(world):
@@ -745,7 +754,7 @@ def test_the_dashboard_module_has_no_browser_or_submit_code():
         assert word not in source
     templates = "".join(p.read_text(encoding="utf-8") for p in (Path(serve.__file__).parent / "templates").glob("*.html"))
     # Every form posts to the dashboard itself; the word Submit appears only as his own click on the job site.
-    assert all(a.startswith(("/job/", "/login")) for a in re.findall(r'action="([^"]*)"', templates))
+    assert all(a.startswith(("/job/", "/login", "/leads")) for a in re.findall(r'action="([^"]*)"', templates))
     script = (Path(serve.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
     assert ".submit(" not in script and "fetch(" not in script
 
@@ -912,10 +921,11 @@ def test_review2_card_and_the_submitted_step_write_the_records(real_world):
     assert "reCAPTCHA" in html and "Submit application" in html and f'src="/job/{w.app_id}/r2/1.png"' in html
     assert client.get(f"/job/{w.app_id}/r2/1.png").status_code == 200
     assert client.get(f"/job/{w.app_id}/r2/2.png").status_code == 404
-    assert f'action="/job/{w.app_id}/submitted"' in html
-    assert client.post(f"/job/{w.app_id}/submitted").status_code == 303
+    assert f'action="/job/{w.app_id}/applied"' in html and "the filled form and the answers are kept with it" in html
+    assert 'data-confirm="Did you click Submit on the form yourself, and did the site confirm it?"' in html
+    assert client.post(f"/job/{w.app_id}/applied", data={"applied_on": "", "note": ""}).status_code == 303
     html = client.get(f"/job/{w.app_id}").text
-    assert "Recorded as sent." in html and sql_stage(w) == "applied"
+    assert "Recorded as applied. Follow up on" in html and sql_stage(w) == "applied"
     conn = db.connect(w.db_path)
     applied_on, next_action = conn.execute("SELECT applied_on, next_action FROM applications").fetchone()
     conn.close()
@@ -926,7 +936,7 @@ def test_review2_card_and_the_submitted_step_write_the_records(real_world):
     kept = {p.name for p in (w.folder / "submitted").iterdir()}
     assert {"Jane-Doe-Resume.pdf", "answers.json", "answers.txt", "review2.json", "page-1.png"} <= kept
     assert "## Stage 3: submitted" in (w.folder / "notes.md").read_text(encoding="utf-8")
-    assert client.post(f"/job/{w.app_id}/submitted").status_code == 303  # twice: refused
+    assert client.post(f"/job/{w.app_id}/applied").status_code == 303  # twice: refused
     assert "Not recorded" in client.get(f"/job/{w.app_id}").text
 
 

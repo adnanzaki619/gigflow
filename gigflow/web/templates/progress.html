@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "macros.html" import prep_callout %}
+{% block title %}{% if prep and prep.state == 'running' %}Preparing {{ prep.company }}{% else %}Prepare{% endif %}: GigFlow{% endblock %}
+{% block head %}{% if prep and prep.state == 'running' %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
+{% block body %}
+<h1 class="visually-hidden">Prepare a lead</h1>
+{% if not prep %}
+<section class="panel">
+  <h2>Nothing is being prepared</h2>
+  <p>Pick a lead and press Prepare this one.</p>
+  <a class="btn" href="/leads">Back to leads</a>
+</section>
+{% else %}
+{{ prep_callout(prep, more=False) }}
+{% if prep.state == 'running' %}
+<section class="panel">
+  <h2>Steps</h2>
+  <ol class="steps">
+    <li{{ ' aria-current="step"'|safe if prep.step.startswith('Saving') }}><span class="tag {{ 'neutral' if prep.step.startswith('Saving') else 'ok' }}">{{ 'Now' if prep.step.startswith('Saving') else 'Done' }}</span> Save the posting and add the job</li>
+    <li{{ ' aria-current="step"'|safe if prep.step.startswith('Making') }}><span class="tag neutral">{{ 'Now' if prep.step.startswith('Making') else 'Next' }}</span> Fit check, changes and answers (model calls), then the preview</li>
+  </ol>
+  <p class="meta">This page looks again every few seconds.</p>
+  <a class="btn ghost" href="/leads">Back to leads</a>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

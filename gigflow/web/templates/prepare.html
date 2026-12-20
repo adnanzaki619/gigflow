@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "macros.html" import command, prep_callout %}
+{% block title %}Prepare {{ lead.company }}: GigFlow{% endblock %}
+{% block body %}
+<section class="panel head">
+  <p class="status"><span class="tag {{ lead.fit_tone }}">{{ lead.fit_label }}</span></p>
+  <h1>Prepare {{ lead.company }}?</h1>
+  <div class="title">{{ lead.title }}</div>
+  <dl class="kv">
+    {% if lead.where %}<dt>Where</dt><dd>{{ lead.where }}</dd>{% endif %}
+    {% if lead.pay %}<dt>Pay</dt><dd>{{ lead.pay }}</dd>{% endif %}
+    {% if lead.posted_label %}<dt>Posted</dt><dd>{{ lead.posted_label }}{% if lead.age and lead.age != 'today' %} <span class="meta">{{ lead.age }} ago</span>{% endif %}</dd>{% endif %}
+    {% if lead.fit_reason %}<dt>Fit</dt><dd>{{ lead.fit_reason }}</dd>{% endif %}
+  </dl>
+  {% if lead.link %}<a class="btn ghost" href="{{ lead.link }}" target="_blank" rel="noopener noreferrer">Open the posting<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}
+</section>
+
+{% if not lead.open %}
+<div class="callout warn"><strong>This lead is not open any more.</strong> It is a job already, closed at its source, or marked Not interested. <a href="/leads">Back to leads</a></div>
+{% elif busy_run %}
+{{ prep_callout(busy_run) }}
+<p class="meta">One at a time: this lead can be prepared when that one is ready.</p>
+{% elif not can_prepare %}
+<section class="panel">
+  <h2>Prepare it on your computer</h2>
+  <p>Preparing from this page is not set up here. Run this where GigFlow is installed:</p>
+  <p>{{ command('gigflow prepare --url ' ~ lead.url) }}</p>
+</section>
+{% else %}
+<section class="panel">
+  <h2>What happens</h2>
+  <ol class="steps">
+    <li>GigFlow saves the posting and adds the job to your queue (no model call).</li>
+    <li>It checks the fit, proposes resume changes and drafts the form answers. <strong>This uses model calls</strong> (up to three), through your Claude Code CLI.</li>
+    <li>It builds a preview of the resume page. Nothing is sent anywhere, and no form is filled.</li>
+  </ol>
+  <p class="meta">It takes a few minutes and runs in the background. One lead at a time.</p>
+  <form method="post" action="/leads/{{ lead.id }}/prepare" class="stack" data-busy="Starting…">
+    <button class="btn primary" type="submit">Prepare this one (uses model calls)</button>
+  </form>
+  <a class="btn ghost" href="/leads">Cancel</a>
+</section>
+{% endif %}
+{% endblock %}

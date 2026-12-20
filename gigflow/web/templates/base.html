@@ -18,6 +18,7 @@
 <link rel="icon" type="image/png" href="/icon/192.png">
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/app.js" defer></script>
+{% block head %}{% endblock %}
 </head>
 <body>
 <header class="top"><a class="brand" href="/">GigFlow</a>
@@ -30,6 +31,12 @@
     </fieldset>
   </div>
 </header>
+{% if tab %}
+<nav class="tabs" aria-label="Sections">
+  <a href="/"{{ ' aria-current="page"'|safe if tab == 'queue' }}>Queue</a>
+  <a href="/leads"{{ ' aria-current="page"'|safe if tab == 'leads' }}>Leads{% if leads_total %} <span class="count">{{ leads_total }}</span>{% endif %}</a>
+</nav>
+{% endif %}
 <main>
 {% block body %}{% endblock %}
 </main>

@@ -21,7 +21,7 @@ STAGES = (
     "closed",
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _stage_list = ", ".join(f"'{s}'" for s in STAGES)
 
@@ -93,7 +93,11 @@ CREATE TABLE IF NOT EXISTS leads (
     reason       TEXT NOT NULL DEFAULT '',  -- why dropped, handled or closed
     first_seen   TEXT NOT NULL DEFAULT '',
     last_seen    TEXT NOT NULL DEFAULT '',
-    closed_on    TEXT NOT NULL DEFAULT ''
+    closed_on    TEXT NOT NULL DEFAULT '',
+    pay          TEXT NOT NULL DEFAULT '',  -- the stated range as read (pay.py), "" when none
+    pay_top      REAL NOT NULL DEFAULT 0,   -- its top per year, for sorting (0 when none)
+    dismissed_on TEXT NOT NULL DEFAULT '',  -- "Not interested" on the dashboard: discover keeps it out
+    app_id       TEXT NOT NULL DEFAULT ''   -- the job made from it on the dashboard
 );
 
 -- Marks of a company from a public source (a16z portfolio board), checked again after 30 days.
@@ -117,9 +121,23 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _add_columns(conn)
     _update_stage_check(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return conn
+
+
+def _add_columns(conn: sqlite3.Connection) -> None:
+    """Add the columns of a newer schema to the tables of an older database (always at the end, as in SCHEMA)."""
+    for table in ("postings", "applications", "answers", "events", "leads", "company_marks"):
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        start = SCHEMA.index(f"CREATE TABLE IF NOT EXISTS {table} ")
+        body = SCHEMA[SCHEMA.index("(", start) + 1 : SCHEMA.index("\n);", start)]
+        for line in body.splitlines():
+            line = line.split("--", 1)[0].strip().rstrip(",")
+            name = line.split(" ", 1)[0] if line else ""
+            if name and name.isidentifier() and name.upper() not in ("UNIQUE", "PRIMARY") and name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {line}")
 
 
 def _update_stage_check(conn: sqlite3.Connection) -> None:

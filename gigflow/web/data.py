@@ -15,7 +15,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from .. import keywords, review
+from .. import keywords, records, review
 from . import view
 from ..db import add_event
 from ..fit import JOB_ID
@@ -54,7 +54,7 @@ def list_jobs(conn: sqlite3.Connection, jobs_dir: Path, data_dir: Path | None = 
 
     Sorted by group (needs you, in progress, applied, archived), newest first inside each group."""
     rows = conn.execute(
-        "SELECT a.id, a.stage, a.fit, a.variant, a.result, a.next_action, a.updated_at, "
+        "SELECT a.id, a.stage, a.fit, a.variant, a.result, a.next_action, a.applied_on, a.updated_at, "
         "COALESCE(p.company, '') AS company, COALESCE(p.title, '') AS title, COALESCE(p.location, '') AS location "
         "FROM applications a LEFT JOIN postings p ON p.id = a.posting_id ORDER BY a.updated_at DESC, a.id"
     ).fetchall()
@@ -74,7 +74,8 @@ def list_jobs(conn: sqlite3.Connection, jobs_dir: Path, data_dir: Path | None = 
         job.update(view.status(r["stage"], skipped=job["skipped"], has_package=has_package,
                                eligible=package.get("eligible"), needs_text=job["needs_text"], review2=review2,
                                changes=len(package.get("changes", []) or []),
-                               open_answers=len(open_answers(package)) if package else 0, result=r["result"] or ""))
+                               open_answers=len(open_answers(package)) if package else 0, result=r["result"] or "",
+                               follow_up=records.follow_up_of(r["next_action"]), today=today))
         job["age"] = view.age(r["updated_at"], today)
         job["fit_tone"] = view.FIT_TONES.get(r["fit"] or "", "neutral")
         jobs.append(job)
@@ -127,7 +128,7 @@ def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: P
     (`has_package`), where it stands (`status`) and what it asks of him (`needs`)."""
     folder = job_folder(jobs_dir, app_id)
     row = conn.execute(
-        "SELECT a.stage, a.result, a.next_action, a.pdf_approved_on, a.fit, a.variant, "
+        "SELECT a.stage, a.result, a.next_action, a.pdf_approved_on, a.applied_on, a.notes, a.fit, a.variant, "
         "COALESCE(p.company, '') AS company, COALESCE(p.title, '') AS title, COALESCE(p.location, '') AS location, "
         "COALESCE(p.url, '') AS url FROM applications a LEFT JOIN postings p ON p.id = a.posting_id "
         "WHERE a.id = ?", (app_id,)).fetchone()
@@ -175,7 +176,17 @@ def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: P
     card["status"] = view.status(row["stage"], skipped=card["skipped"], has_package=card["has_package"],
                                  eligible=card.get("eligible"), needs_text=card["needs_text"], review2=card["review2"],
                                  changes=len(card["changes"]), open_answers=len(card["open_answers"]),
-                                 result=card["result"])
+                                 result=card["result"], follow_up=records.follow_up_of(row["next_action"]))
+    card["applied_on"] = row["applied_on"]
+    card["follow_up"] = records.follow_up_of(row["next_action"])
+    card["follow_up_due"] = records.follow_up_due(row["next_action"])
+    card["follow_up_default"] = f"{records.default_follow_up(date.fromisoformat(row['applied_on'])):%Y-%m-%d}" \
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["applied_on"] or "") else ""
+    card["can_apply"] = row["stage"] in records.APPLY_FROM
+    card["after_applied"] = row["stage"] in (records.APPLIED, *records.OUTCOMES)
+    card["history"] = records.history(conn, app_id) if card["after_applied"] else []
+    card["notes"] = row["notes"] if card["after_applied"] else ""
+    card["today"] = f"{date.today():%Y-%m-%d}"
     card["needs"] = view.needs_list(card) if card["open"] else []
     card["files"] = {
         "preview_page": newest(folder / review.PREVIEW, "page-*.png") is not None,

@@ -86,7 +86,7 @@
   <h2>Next: fill the form</h2>
   <p>GigFlow fills the form in Chrome and stops before Submit; it never clicks Submit. Run this on your computer:</p>
   <p>{{ command('gigflow fill ' ~ app_id) }}</p>
-  <p class="meta">The filled form shows up here for you to check.</p>
+  <p class="meta">The filled form shows up here for you to check. Filled it in yourself? Record the application below.</p>
 </section>
 {% endif %}
 
@@ -113,11 +113,21 @@
   </details>
   {% for n in r.shots %}<a href="/job/{{ app_id }}/r2/{{ n }}.png" aria-label="Open screenshot {{ n }} of the filled form at full size"><img class="page" src="/job/{{ app_id }}/r2/{{ n }}.png" alt="Screenshot {{ n }} of the filled form" width="850"></a>{% endfor %}
   <p>Final step on the form: <strong>{{ r.submit or 'Submit' }}</strong>, your click.</p>
-  {% if not r.dry_run and not r.submitted and c.live_stage == 'pdf approved' %}
-  <form method="post" action="/job/{{ app_id }}/submitted" data-confirm="Did you click Submit on the form yourself, and did the site confirm it?">
+</section>
+{% endif %}
+
+{% if c.can_apply %}
+<section class="panel" id="mark-applied">
+  <h2>Record the application</h2>
+  <p>After you click Submit on the form yourself and the site confirms it, record it here{{ ': the filled form and the answers are kept with it' if c.review2 and not c.review2.dry_run }}.</p>
+  <form method="post" action="/job/{{ app_id }}/applied" class="stack" data-confirm="Did you click Submit on the form yourself, and did the site confirm it?">
+    <label class="field"><span class="eyebrow">Applied on</span>
+      <input type="date" name="applied_on" value="{{ c.today }}" max="{{ c.today }}" required></label>
+    <label class="field"><span class="eyebrow">Note</span>
+      <textarea name="note" rows="2" maxlength="2000" aria-describedby="note-help"></textarea>
+      <span class="meta" id="note-help">Optional: a confirmation number, who you wrote to.</span></label>
     <button class="btn primary" type="submit">I submitted it: record the application</button>
   </form>
-  {% endif %}
 </section>
 {% endif %}
 
@@ -131,10 +141,43 @@
   </form>
   {% endif %}
 </section>
-{% elif c.status.group == 'applied' %}
-<section class="panel">
+{% elif c.after_applied %}
+{% set still_open = c.live_stage in ('applied', 'interview', 'offer') %}
+<section class="panel" id="applied">
   <h2>{{ c.status.label }}</h2>
-  <p>The application went out. GigFlow keeps its record; nothing more to do here.</p>
+  <dl class="kv">
+    <dt>Applied</dt><dd>{{ short_date(c.applied_on) if c.applied_on else 'Date not recorded' }}</dd>
+    {% if c.result %}<dt>Outcome</dt><dd>{{ outcome_line(c.result) }}</dd>{% endif %}
+    {% if still_open %}<dt>Follow up</dt><dd>{% if c.follow_up %}<span class="tag {{ 'attention' if c.follow_up_due else 'neutral' }}">{{ short_date(c.follow_up) }}{{ ': due' if c.follow_up_due }}</span>{% else %}<span class="meta">No date</span>{% endif %}</dd>{% endif %}
+    {% if c.notes %}<dt>Notes</dt><dd>{{ c.notes }}</dd>{% endif %}
+  </dl>
+  {% if still_open %}
+  <details class="sub" id="follow-up"><summary>Change the follow-up date</summary>
+    <form method="post" action="/job/{{ app_id }}/follow-up" class="row-form">
+      <label class="field"><span class="eyebrow">Follow up on</span>
+        <input type="date" name="follow_up" value="{{ c.follow_up or c.follow_up_default or c.today }}" required></label>
+      <button class="btn" type="submit">Save the date</button>
+      {% if c.follow_up %}<button class="btn ghost quiet" type="submit" name="clear" value="1" formnovalidate>No follow-up</button>{% endif %}
+    </form>
+  </details>
+  {% endif %}
+  <details class="sub" id="outcome"><summary>{{ 'Record an outcome' if c.live_stage == 'applied' else 'Change the outcome' }}</summary>
+    <form method="post" action="/job/{{ app_id }}/outcome" class="stack">
+      <label class="field"><span class="eyebrow">On</span>
+        <input type="date" name="on" value="{{ c.today }}" max="{{ c.today }}"></label>
+      <div class="choices" role="group" aria-label="Outcome">
+        {% for key in ('interview', 'offer', 'rejected', 'withdrawn', 'applied') %}{% if key != c.live_stage %}
+        <button class="btn" type="submit" name="outcome" value="{{ key }}">{{ outcome_labels[key] }}</button>
+        {% endif %}{% endfor %}
+      </div>
+      <p class="meta">Rejected and withdrawn move the job to Archived and end the follow-up. Each change is kept with its date.</p>
+    </form>
+  </details>
+  {% if c.history %}
+  <details class="sub"><summary>History <span class="summary-note">{{ c.history|length }}</span></summary>
+    <ul class="history">{% for h in c.history %}<li><span class="meta">{{ history_date(h) }}</span> {{ history_line(h) }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
 </section>
 {% endif %}
 

@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% from "macros.html" import command, prep_callout %}
+{% block title %}GigFlow: leads{% endblock %}
+{% block body %}
+<h1 class="visually-hidden">Leads</h1>
+{% if prep %}{{ prep_callout(prep) }}{% endif %}
+{% if flash %}
+<div class="callout {{ 'error' if flash.kind == 'error' else 'ok' }}" role="status">
+  <strong>{{ flash.text }}</strong>
+  {% for line in flash.lines %}<div>{{ line }}</div>{% endfor %}
+  {% if flash.undo %}
+  <form method="post" action="/leads/{{ flash.undo }}/undismiss" class="inline">
+    <input type="hidden" name="fit" value="{{ fit }}"><input type="hidden" name="kind" value="{{ kind }}"><input type="hidden" name="sort" value="{{ sort if sort != 'fit' }}">
+    <button class="btn ghost" type="submit">Undo</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if not count.total %}
+<section class="panel empty-queue">
+  <h2>No leads</h2>
+  <p>Leads are open posts that <code>gigflow discover</code> finds on public job boards. Run it on your computer:</p>
+  <p>{{ command('gigflow discover') }}</p>
+  <p class="meta">Leads already in your queue, closed at their source, or marked Not interested are not shown.</p>
+</section>
+{% else %}
+{% macro q(f=fit, k=kind, s=sort) -%}
+{%- set parts = [] -%}
+{%- if f %}{% set _ = parts.append('fit=' ~ f) %}{% endif -%}
+{%- if k %}{% set _ = parts.append('kind=' ~ k) %}{% endif -%}
+{%- if s and s != 'fit' %}{% set _ = parts.append('sort=' ~ s) %}{% endif -%}
+/leads{{ '?' ~ parts|join('&') if parts }}
+{%- endmacro %}
+<nav class="chips" aria-label="Fit">
+  <a class="chip {{ '' if fit else 'on' }}" href="{{ q(f='') }}"{{ ' aria-current="page"'|safe if not fit }}>All <b>{{ count.total }}</b></a>
+  {% for f in fits %}{% if count.fit[f] %}
+  <a class="chip {{ 'on' if fit == f }}" href="{{ q(f=f) }}"{{ ' aria-current="page"'|safe if fit == f }}>{{ fit_labels[f] }} <b>{{ count.fit[f] }}</b></a>
+  {% endif %}{% endfor %}
+</nav>
+<form class="filters" method="get" action="/leads">
+  {% if fit %}<input type="hidden" name="fit" value="{{ fit }}">{% endif %}
+  {% if count.kinds|length > 1 %}
+  <label><span class="eyebrow">Kind</span>
+    <select name="kind"><option value="">All kinds</option>{% for k, label, n in count.kinds %}<option value="{{ k }}"{{ ' selected' if kind == k }}>{{ label }} ({{ n }})</option>{% endfor %}</select>
+  </label>
+  {% endif %}
+  <label><span class="eyebrow">Sort</span>
+    <select name="sort">{% for key, label in sorts.items() %}<option value="{{ key }}"{{ ' selected' if sort == key }}>{{ label }}</option>{% endfor %}</select>
+  </label>
+  <button class="btn small" type="submit">Show</button>
+</form>
+
+{% if not leads %}
+<section class="panel"><p>No lead matches these filters. <a href="/leads">Show all leads</a></p></section>
+{% endif %}
+<ul class="leads">
+{% for l in leads %}
+  <li class="lead" id="lead-{{ l.id }}">
+    <div class="lead-top"><span class="who">{{ l.company }}</span><span class="tag {{ l.fit_tone }}">{{ l.fit_label }}</span></div>
+    <div class="what">{{ l.title }}</div>
+    {% if l.where %}<div class="meta">{{ l.where }}</div>{% endif %}
+    <div class="meta lead-facts">
+      {%- if l.pay %}<span class="pay">{{ l.pay }}</span>{% endif -%}
+      {%- if l.posted_label %}<span>Posted {{ l.posted_label }}</span>{% endif -%}
+      {%- if l.age %}<span title="{{ l.age_from|capitalize }} {{ l.posted or l.first_seen }}">{{ l.age }}{{ ' ago' if l.age != 'today' }}</span>{% endif -%}
+      {%- if l.kind_label %}<span>{{ l.kind_label }}</span>{% endif -%}
+    </div>
+    {% if l.fit_reason %}<p class="why" title="{{ l.fit_reason }}">{{ l.fit_reason }}</p>{% endif %}
+    <div class="lead-actions">
+      <a class="btn small" href="/leads/{{ l.id }}/prepare">Prepare this one<span class="visually-hidden">: {{ l.company }}, {{ l.title }}</span></a>
+      {% if l.link %}<a class="btn ghost" href="{{ l.link }}" target="_blank" rel="noopener noreferrer">Open the posting<span class="visually-hidden"> of {{ l.company }} (opens in a new tab)</span></a>{% endif %}
+      <form method="post" action="/leads/{{ l.id }}/dismiss" class="inline">
+        <input type="hidden" name="fit" value="{{ fit }}"><input type="hidden" name="kind" value="{{ kind }}"><input type="hidden" name="sort" value="{{ sort if sort != 'fit' }}">
+        <button class="btn ghost quiet" type="submit">Not interested<span class="visually-hidden">: {{ l.company }}, {{ l.title }}</span></button>
+      </form>
+    </div>
+  </li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

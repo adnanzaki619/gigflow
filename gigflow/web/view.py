@@ -27,6 +27,15 @@ STAGE_LABELS = {
     "closed": "Closed",
 }
 APPLIED_STAGES = ("applied", "interview", "offer", "rejected", "withdrawn")
+OPEN_APPLIED = ("applied", "interview", "offer")  # still visible; rejected and withdrawn go to the archive
+OUTCOME_TONES = {"applied": "neutral", "interview": "ok", "offer": "ok", "rejected": "neutral", "withdrawn": "neutral"}
+OUTCOME_LABELS = {  # the outcome menu: what each choice says
+    "applied": "No answer yet",
+    "interview": "Interview",
+    "offer": "Offer",
+    "rejected": "Rejected",
+    "withdrawn": "Withdrawn",
+}
 GROUPS = (  # key, heading; the queue shows them in this order
     ("needs", "Needs you"),
     ("progress", "In progress"),
@@ -48,12 +57,13 @@ def stage_label(stage: str, *, skipped: bool = False, review2: bool = False) -> 
 
 def status(stage: str, *, skipped: bool = False, has_package: bool = False, eligible: Any = None,
            needs_text: bool = False, review2: dict[str, Any] | None = None, changes: int = 0,
-           open_answers: int = 0, result: str = "") -> dict[str, str]:
+           open_answers: int = 0, result: str = "", follow_up: str = "", today: date | None = None) -> dict[str, str]:
     """Where a job stands: {"label", "step", "tone", "group"}.
 
     `label` names the stage, `step` says what happens next (the coloured line of the queue), `tone` is one of
     TONES and `group` one of the keys of GROUPS. A job needs the person when it waits for Review 1 (with a
-    package), for the check of the final PDF, for the check of a filled form, or for the text of its posting."""
+    package), for the check of the final PDF, for the check of a filled form, for the text of its posting, or when the
+    follow-up date of an application has come (`follow_up`, YYYY-MM-DD)."""
     has_r2 = bool(review2) and not (review2 or {}).get("dry_run")
     label = stage_label(stage, skipped=skipped, review2=has_r2)
 
@@ -62,8 +72,14 @@ def status(stage: str, *, skipped: bool = False, has_package: bool = False, elig
 
     if stage == "closed":
         return out("Skipped" if skipped else (f"Closed: {result}" if result else "Closed"), "neutral", "archived")
-    if stage in APPLIED_STAGES:
-        return out(label, "ok", "applied")
+    if stage in APPLIED_STAGES and stage not in OPEN_APPLIED:
+        return out(label, "neutral", "archived")
+    if stage in OPEN_APPLIED:
+        if follow_up and follow_up <= f"{today or date.today():%Y-%m-%d}":
+            return out(f"Follow up {short_date(follow_up, today)}", "attention", "needs")
+        if stage == "applied" and follow_up:
+            return out(f"Follow up {short_date(follow_up, today)}", "neutral", "applied")
+        return out(label, OUTCOME_TONES[stage], "applied")
     if needs_text:
         return out("Paste the posting text", "attention", "needs")
     if stage == "proposal sent" and has_package:
@@ -82,6 +98,15 @@ def status(stage: str, *, skipped: bool = False, has_package: bool = False, elig
     if stage == "proposal approved":
         return out("Building PDF", "neutral", "progress")
     return out("Preparing", "neutral", "progress")
+
+
+def short_date(day: str, today: date | None = None) -> str:
+    """"Dec 27" for 2026-12-27 (the year only when it is not this year: "Jan 3, 2025")."""
+    try:
+        d = date.fromisoformat(str(day)[:10])
+    except ValueError:
+        return str(day)
+    return f"{d:%b} {d.day}" + ("" if d.year == (today or date.today()).year else f", {d.year}")
 
 
 def age(updated_at: str, today: date | None = None) -> str:
@@ -272,3 +297,36 @@ def needs_list(card: dict[str, Any]) -> list[dict[str, Any]]:
     if question and not asked:
         items.append({"kind": "question", "title": question, "text": "", "n": None})
     return items
+
+
+# --- after applying: the outcome and its history ------------------------------------------------------
+
+def outcome_line(result: str) -> str:
+    """"interview on 2026-12-22" -> "Interview, Dec 22"; any other result as it is, capitalised."""
+    m = re.fullmatch(r"(\w+) on (\d{4}-\d{2}-\d{2})", str(result or "").strip())
+    if m and m.group(1) in OUTCOME_LABELS:
+        return f"{STAGE_LABELS.get(m.group(1), m.group(1).capitalize())}, {short_date(m.group(2))}"
+    text = str(result or "")
+    return text[:1].upper() + text[1:]
+
+
+def history_date(event: dict[str, Any]) -> str:
+    """The date an event is about: the outcome date he gave, else the day it was recorded."""
+    m = re.search(r" on (\d{4}-\d{2}-\d{2})", str(event.get("detail", "")))
+    return short_date(m.group(1) if m else str(event.get("at", ""))[:10])
+
+
+def history_line(event: dict[str, Any]) -> str:
+    """An event of the applied, follow-up and outcome kinds in plain words."""
+    kind, detail = event.get("kind", ""), str(event.get("detail", ""))
+    if kind == "applied":
+        m = re.search(r"follow up (\d{4}-\d{2}-\d{2})", detail)
+        return "Applied" + (f"; follow-up set to {short_date(m.group(1))}" if m else "")
+    if kind == "follow-up":
+        m = re.search(r"set to (\d{4}-\d{2}-\d{2})", detail)
+        return f"Follow-up set to {short_date(m.group(1))}" if m else "Follow-up removed"
+    if kind == "outcome":
+        m = re.match(r"(\w+) -> (\w+)", detail)
+        if m:
+            return "Back to no answer yet" if m.group(2) == "applied" else STAGE_LABELS.get(m.group(2), m.group(2))
+    return detail
