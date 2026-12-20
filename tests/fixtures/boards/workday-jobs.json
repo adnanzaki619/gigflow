@@ -1,0 +1,8 @@
+{"total": 3, "jobPostings": [
+  {"title": "Android Engineer", "externalPath": "/job/Ottawa/Android-Engineer_R300101",
+   "locationsText": "Ottawa, Canada", "postedOn": "Posted 2 Days Ago", "bulletFields": ["R300101"]},
+  {"title": "Android Developer, Payments", "externalPath": "/job/Toronto/Android-Developer--Payments_R300102",
+   "locationsText": "Toronto, Canada", "postedOn": "Posted Today", "bulletFields": ["R300102"]},
+  {"title": "Mobile Engineer, Android", "externalPath": "/job/Remote/Mobile-Engineer--Android_R300103",
+   "locationsText": "Remote, Canada", "postedOn": "Posted Yesterday", "bulletFields": ["R300103"]}
+]}

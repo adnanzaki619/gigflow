@@ -144,7 +144,9 @@ packages, one with three faults planted on purpose. Output of `gigflow eval --da
 - **Checks catch unsupported claims, not every bad one.** A change with valid sources can still read badly; that is
   why a human approves each one.
 - **Discovery reads open APIs and plain pages only.** Workday is read through the JSON of its own career pages
-  (unofficial; page limits and a 3-second pause per host). SmartRecruiters' robots.txt currently refuses most agents,
+  (unofficial; page limits and a 3-second pause per host). When Workday refuses a post page (HTTP 429), the list
+  already read is kept, that post is marked "text not read", no further page of the site is asked for, and the
+  partial board never closes leads. SmartRecruiters' robots.txt currently refuses most agents,
   so that source reports a refusal. Workable, Recruitee, BambooHR and Rippling are read through the public job lists
   their own careers pages load (no key or token). iCIMS, LinkedIn and Indeed are not searched. Title rules are regular
   expressions; the fit check is the real filter.

@@ -149,6 +149,7 @@ class Found:
     employment: str = ""  # full time, intern, contract ... when the source says
     expires: str = ""  # YYYY-MM-DD after which the source says the post is closed (schema.org validThrough)
     closed: str = ""  # why the source itself says the post is no longer open ("" when it does not)
+    text_missing: str = ""  # why the page of the post was not read when it was wanted ("" when read or not wanted)
 
     @property
     def key(self) -> str:
@@ -425,21 +426,37 @@ def _posted_ago(text: str, today: date) -> str:
 
 
 def workday(fetcher: Fetcher, url: str, company: str = "", search: Iterable[str] = (), want: Callable[[str], bool] | None = None,
-            today: date | None = None) -> tuple[list[Found], bool]:
+            today: date | None = None) -> tuple[list[Found], bool, str]:
     """The posts of one Workday career site, from the JSON its own pages read (`/wday/cxs/<tenant>/<site>/jobs`).
     With `search` terms, one search per term (not a complete list); without, the whole site up to the page limit.
     The text of a post is read only when `want(title)` is true (at most WORKDAY_MAX_DETAILS per site); a post that
-    can no longer be applied to is reported as closed. (found, read completely)."""
+    can no longer be applied to is reported as closed.
+
+    A refused or failed request after the first list page does not lose what was already read: the posts listed so far
+    are kept, a post whose page was not read says so in `text_missing`, and the read counts as partial (never complete,
+    so no lead is closed from it). After a refusal (HTTP 429 and the like) no further page of the site is asked for.
+    (found, read completely, partial: why the read is partial or "")."""
     host, tenant, site = workday_site(url)
     today = today or date.today()
     api = f"https://{host}/wday/cxs/{urllib.parse.quote(tenant)}/{urllib.parse.quote(site)}"
     complete = not search
+    partial = ""
+    refused = ""
     listed: dict[str, dict] = {}
     for term in list(search) or [""]:
         total = 0
         for n in range(WORKDAY_MAX_PAGES):
-            data = fetcher.json(f"{api}/jobs", {"appliedFacets": {}, "limit": WORKDAY_PAGE, "offset": n * WORKDAY_PAGE,
-                                                 "searchText": term}) or {}
+            try:
+                data = fetcher.json(f"{api}/jobs", {"appliedFacets": {}, "limit": WORKDAY_PAGE, "offset": n * WORKDAY_PAGE,
+                                                     "searchText": term}) or {}
+            except FetchError as e:
+                if not listed:
+                    raise  # nothing read yet: the board was not read at all
+                complete = False
+                partial = f"the list stopped early: {e}"
+                if isinstance(e, Refused):
+                    refused = str(e)
+                break
             posts = [p for p in data.get("jobPostings") or [] if isinstance(p, dict) and p.get("externalPath")]
             total = int(data.get("total") or 0) if n == 0 else total
             for p in posts:
@@ -448,8 +465,11 @@ def workday(fetcher: Fetcher, url: str, company: str = "", search: Iterable[str]
                 break
         else:
             complete = False
+        if refused:
+            break
     out = []
     details = 0
+    missing = 0
     for path, p in listed.items():
         bullets = [str(b) for b in p.get("bulletFields") or []]
         job_id = (bullets[0] if bullets else "") or path.rsplit("_", 1)[-1]
@@ -459,22 +479,36 @@ def workday(fetcher: Fetcher, url: str, company: str = "", search: Iterable[str]
                       _says_remote([place]), _posted_ago(str(p.get("postedOn") or ""), today))
         if (want is None or want(found.title)) and details < WORKDAY_MAX_DETAILS:
             details += 1
-            try:
-                info = (fetcher.json(f"{api}{path}") or {}).get("jobPostingInfo") or {}
-                places = [str(info.get("location") or "")] + [str(x) for x in info.get("additionalLocations") or []]
-                found.locations = tuple(x for x in places if x) or found.locations
-                found.remote = _says_remote(found.locations) or "remote" in str(info.get("remoteType") or "").lower()
-                found.text = html_to_text(html.unescape(str(info.get("jobDescription") or "")))
-                found.posted = iso_day(info.get("startDate")) or found.posted
-                found.employment = str(info.get("timeType") or "")
-                found.url = info.get("externalUrl") or found.url
-                found.expires = iso_day(info.get("endDate"))
-                if info.get("canApply") is False or info.get("posted") is False:
-                    found.closed = "Workday: the post no longer takes applications"
-            except Gone:
-                found.closed = "Workday job page: 404"
+            if refused:
+                found.text_missing = f"not asked for: the site refused an earlier request ({refused})"
+            else:
+                try:
+                    info = (fetcher.json(f"{api}{path}") or {}).get("jobPostingInfo") or {}
+                    places = [str(info.get("location") or "")] + [str(x) for x in info.get("additionalLocations") or []]
+                    found.locations = tuple(x for x in places if x) or found.locations
+                    found.remote = _says_remote(found.locations) or "remote" in str(info.get("remoteType") or "").lower()
+                    found.text = html_to_text(html.unescape(str(info.get("jobDescription") or "")))
+                    found.posted = iso_day(info.get("startDate")) or found.posted
+                    found.employment = str(info.get("timeType") or "")
+                    found.url = info.get("externalUrl") or found.url
+                    found.expires = iso_day(info.get("endDate"))
+                    if info.get("canApply") is False or info.get("posted") is False:
+                        found.closed = "Workday: the post no longer takes applications"
+                except Gone:
+                    found.closed = "Workday job page: 404"
+                except Refused as e:
+                    refused = str(e)
+                    found.text_missing = f"refused: {e}"
+                except FetchError as e:
+                    found.text_missing = f"could not be read: {e}"
+            if found.text_missing:
+                missing += 1
         out.append(found)
-    return out, complete
+    if missing:
+        complete = False
+        partial = "; ".join(x for x in (partial, f"{missing} post page(s) not read"
+                                         + (f" (the site refused: {refused})" if refused else "")) if x)
+    return out, complete, partial
 
 
 # --- Workable, Recruitee, BambooHR, Rippling ------------------------------------------------
@@ -663,6 +697,7 @@ class BoardResult:
     error: str = ""
     refused: bool = False
     complete: bool = True  # every open post of the board was read (a search or a page limit reads only part)
+    partial: str = ""  # why only part of the board was read although it answered (a refused post page, for example)
 
 
 def read_target(fetcher: Fetcher, target: Target, want: Callable[[str], bool] | None = None) -> list[BoardResult]:
@@ -705,7 +740,10 @@ def read_target(fetcher: Fetcher, target: Target, want: Callable[[str], bool] | 
         try:
             found = run()
             if isinstance(found, tuple):
-                found, result.complete = found
+                found, result.complete, *rest = found
+                result.partial = rest[0] if rest else ""
+                if result.partial:
+                    result.complete = False  # a partial read never closes a lead
             result.found = found
         except Refused as e:
             result.error, result.refused = str(e), True

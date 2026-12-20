@@ -470,11 +470,16 @@ def run(
                             growth=marks.get(target.name, "") or (HN_MARK if target is HN_TARGET else ""))
                 if note and lead.kept:
                     lead.blockers.append(note)
+                if found.text_missing and lead.kept:
+                    lead.blockers.append("text of the post not read (the site refused or failed): judged on the title "
+                                         "and place only, check the post")
                 leads.append(lead)
             with conn:
                 for lead in leads[-len(keys):] if keys else []:
                     save_lead(conn, lead, day)
-                if not board.error and board.complete and board.source in FULL_BOARDS:
+                # Only a board read completely closes leads: never a refused, failed, searched or partial read.
+                if not board.error and not board.refused and not board.partial and board.complete \
+                        and board.source in FULL_BOARDS:
                     closed += close_missing(conn, board.source, board.board, keys, day)
 
     expired, live_unchecked = check_liveness(conn, fetcher, config, leads, today) if config.liveness else (0, 0)
@@ -581,6 +586,7 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
     reached = [b for b in result.boards if not b.error]
     refused = [b for b in result.boards if b.refused]
     failed = [b for b in result.boards if b.error and not b.refused]
+    partial = [b for b in result.boards if b.partial and not b.error]
     handled = [l for l in result.leads if l.verdict.keep and l.handled]
     lines = [
         f"# {title}, {today.isoformat()}",
@@ -595,7 +601,8 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
         "",
         "## Summary",
         "",
-        f"- Boards read: {len(reached)} of {len(result.boards)} ({len({b.target.name for b in result.boards})} companies).",
+        f"- Boards read: {len(reached)} of {len(result.boards)} ({len({b.target.name for b in result.boards})} companies)"
+        + (f", {len(partial)} of them in part (listed at the end)" if partial else "") + ".",
         f"- Postings found: {result.found}. Kept by the filters: {len(kept)}. Already in the tracker or database: {len(handled)}.",
         f"- Fit: high {fits['high']}, medium {fits['medium']}, low {fits['low']}, not checked {unchecked - len(skipped)}, "
         f"skipped by the rule pre-pass {len(skipped)} "
@@ -667,6 +674,9 @@ def render(result: RunResult, today: date, recheck: list | None = None, title: s
         lines += ["", "## Boards not read", ""]
         lines += [f"- {b.target.name} ({b.source} `{b.board}`): {'refused, respected' if b.refused else 'error'}: {b.error}"
                   for b in refused + failed]
+    if partial:
+        lines += ["", "## Boards read in part (their posts are listed; no lead was closed from them)", ""]
+        lines += [f"- {b.target.name} ({b.source} `{b.board}`): {b.partial}" for b in partial]
     if result.fit_errors:
         lines += ["", "## Fit checks that failed", ""] + [f"- {_cell(e)}" for e in result.fit_errors]
     return "\n".join(lines) + "\n"

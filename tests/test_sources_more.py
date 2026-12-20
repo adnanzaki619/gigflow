@@ -5,6 +5,7 @@ import io
 import json
 import urllib.error
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -195,8 +196,8 @@ def test_workday_search_detail_and_closed():
         f"{WD_API}/job/Remote/Android-Developer_R100203": {"jobPostingInfo": {"title": "Android Developer", "canApply": False}},
     }
     f = fetcher(pages)
-    found, complete = sources.workday(f, WD_SITE, "Acme Co", search=["android"], want=lambda t: "Android" in t, today=TODAY)
-    assert not complete  # a search is not the whole site
+    found, complete, partial = sources.workday(f, WD_SITE, "Acme Co", search=["android"], want=lambda t: "Android" in t, today=TODAY)
+    assert not complete and not partial  # a search is not the whole site, but nothing failed
     eng, payroll, dev = found
     assert eng.key == "workday:acmeco.wd5.myworkdayjobs.com/AcmeCareers:R100201"
     assert eng.posted == "2030-05-17" and eng.remote and "Kotlin" in eng.text and eng.employment == "Full time"
@@ -212,8 +213,97 @@ def test_workday_whole_site_pages_and_completeness():
     first = [wd_post(f"/job/X/Clerk_R2{n:05d}", f"Clerk {n}", f"R2{n:05d}") for n in range(20)]
     pages = {wd_search(""): {"total": 21, "jobPostings": first},
              wd_search("", 20): {"total": 0, "jobPostings": [wd_post("/job/X/Clerk_R299999", "Clerk last", "R299999")]}}
-    found, complete = sources.workday(fetcher(pages), WD_SITE, want=lambda t: False, today=TODAY)
-    assert len(found) == 21 and complete and found[0].company == "acmeco"
+    found, complete, partial = sources.workday(fetcher(pages), WD_SITE, want=lambda t: False, today=TODAY)
+    assert len(found) == 21 and complete and not partial and found[0].company == "acmeco"
+
+
+# A refused post page keeps the list (2026-12-20: one 429 on a post page lost three companies' whole lists).
+
+FIX = Path(__file__).parent / "fixtures" / "boards"
+NW_SITE = "https://northwind.wd3.myworkdayjobs.com/en-US/NorthwindCareers"
+NW_API = "https://northwind.wd3.myworkdayjobs.com/wday/cxs/northwind/NorthwindCareers"
+NW_BOARD = "northwind.wd3.myworkdayjobs.com/NorthwindCareers"
+
+
+def nw_pages(second=429, third=None):
+    """The whole-site list and the post pages: the first is read, the second answers `second`."""
+    listing = (f"{NW_API}/jobs", json.dumps({"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""}, sort_keys=True))
+    pages = {listing: (FIX / "workday-jobs.json").read_text(encoding="utf-8"),
+             f"{NW_API}/job/Ottawa/Android-Engineer_R300101": (FIX / "workday-detail.json").read_text(encoding="utf-8"),
+             f"{NW_API}/job/Toronto/Android-Developer--Payments_R300102": second}
+    if third is not None:
+        pages[f"{NW_API}/job/Remote/Mobile-Engineer--Android_R300103"] = third
+    return pages
+
+
+def test_workday_refused_post_page_keeps_the_list():
+    f = fetcher(nw_pages(second=429))
+    found, complete, partial = sources.workday(f, NW_SITE, "Northwind", want=lambda t: True, today=TODAY)
+    assert [x.job_id for x in found] == ["R300101", "R300102", "R300103"]
+    first, second, third = found
+    assert "Kotlin" in first.text and not first.text_missing
+    assert second.text == "" and second.text_missing.startswith("refused") and "429" in second.text_missing
+    assert third.text_missing.startswith("not asked for")  # no further page of a site that refused
+    assert not any("R300103" in c[1] for c in f.opener.calls)
+    assert not complete and "2 post page(s) not read" in partial and "429" in partial
+
+
+def test_workday_failed_post_page_keeps_reading_the_others():
+    third = {"jobPostingInfo": {"title": "Mobile Engineer, Android", "jobDescription": "<p>Kotlin.</p>", "canApply": True}}
+    found, complete, partial = sources.workday(fetcher(nw_pages(second=503, third=third)), NW_SITE, want=lambda t: True,
+                                               today=TODAY)
+    assert found[1].text_missing.startswith("could not be read") and found[2].text == "Kotlin."
+    assert not complete and partial == "1 post page(s) not read"
+
+
+def test_workday_refused_later_list_page_keeps_the_first():
+    first = [wd_post(f"/job/X/Android_R4{n:05d}", f"Android {n}", f"R4{n:05d}") for n in range(20)]
+    pages = {wd_search(""): {"total": 30, "jobPostings": first}, wd_search("", 20): 429}
+    found, complete, partial = sources.workday(fetcher(pages), WD_SITE, want=lambda t: True, today=TODAY)
+    assert len(found) == 20 and not complete and partial.startswith("the list stopped early")
+    assert all(x.text_missing.startswith("not asked for") for x in found)
+
+
+def test_workday_refused_first_list_page_is_a_refused_board():
+    pages = {wd_search(""): 429}
+    [result] = sources.read_target(fetcher(pages), Target("Acme Co", workday=WD_SITE))
+    assert result.refused and result.found == [] and not result.partial
+
+
+def test_read_target_keeps_a_partial_workday_board():
+    [result] = sources.read_target(fetcher(nw_pages()), Target("Northwind", workday=NW_SITE), want=lambda t: True)
+    assert not result.error and len(result.found) == 3 and not result.complete and "not read" in result.partial
+
+
+def _old_lead(conn, job_id):
+    conn.execute("INSERT INTO leads (key, source, board, company, title, url, stage, first_seen, last_seen) VALUES "
+                 "(?, 'workday', ?, 'Northwind', 'Android Lead', 'https://x', 'kept', '2030-05-01', '2030-05-01')",
+                 (f"workday:{NW_BOARD}:{job_id}", NW_BOARD))
+    conn.commit()
+
+
+def test_run_partial_workday_board_closes_nothing_and_says_so(conn):
+    _old_lead(conn, "R100")
+    config = discover.Config([Target("Northwind", workday=NW_SITE)], liveness=False)
+    result = discover.run(conn, config, fetcher(nw_pages(second=429)), today=TODAY)
+    assert conn.execute("SELECT stage FROM leads WHERE key LIKE '%:R100'").fetchone()[0] == "kept"
+    assert result.closed == 0 and len(result.boards) == 1 and not result.boards[0].error
+    keys = {l.found.key for l in result.leads}
+    assert f"workday:{NW_BOARD}:R300102" in keys  # the refused post is still in the list
+    flagged = [l for l in result.kept if any(b.startswith("text of the post not read") for b in l.blockers)]
+    assert flagged and all(l.found.text_missing for l in flagged)
+    page = discover.render(result, TODAY)
+    assert "## Boards read in part" in page and "Northwind (workday" in page and "1 of them in part" in page
+    assert "## Boards not read" not in page
+
+
+def test_run_complete_workday_board_still_closes_missing_leads(conn):
+    _old_lead(conn, "R100")
+    ok = {"jobPostingInfo": {"title": "x", "jobDescription": "<p>Kotlin.</p>", "canApply": True}}
+    config = discover.Config([Target("Northwind", workday=NW_SITE)], liveness=False)
+    result = discover.run(conn, config, fetcher(nw_pages(second=ok, third=ok)), today=TODAY)
+    assert result.closed == 1
+    assert conn.execute("SELECT stage FROM leads WHERE key LIKE '%:R100'").fetchone()[0] == "closed"
 
 
 def test_workday_host_gets_a_longer_pause():

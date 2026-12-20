@@ -4,6 +4,12 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Discovery: a refused Workday post page no longer loses the company's list. Before, one HTTP 429 on a post page
+  dropped the whole board. Now the posts already listed are kept, the refused post (and any wanted post after it:
+  no further page of that site is asked for once it refuses) carries `text_missing` and the Blockers note "text of
+  the post not read", a failed (non-refusal) post page is skipped and the others are still read, and a refused list
+  page after the first keeps the pages before it. Such a board is reported under "Boards read in part" and, like a
+  refused, failed or searched board, never closes leads.
 - Discovery: four more boards. New keys in the discovery file: `workable` (the account's public jobs widget,
   `apply.workable.com/api/v1/widget/accounts/<name>`, every post with its text), `recruitee` (the offers list of
   `<name>.recruitee.com`, with text, pay range and closing day), `bamboohr` (the openings list of
