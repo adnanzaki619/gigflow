@@ -1,7 +1,8 @@
-"""What the dashboard reads and changes: the queue (database), the Review 1 package of a job, two small actions.
+"""What the dashboard reads and changes: the queue (database), the Review 1 package of a job, small actions.
 
 Reading never touches a file. The actions that change data are `edit_answer` (a form answer draft, before
-approval) and `skip_job`; approving is done by `review.run_approve`, the code of `gigflow approve`.
+approval), `skip_job` and its undo `restore_job`; approving is done by `review.run_approve`, the code of
+`gigflow approve`, and going back from the final PDF by `review.run_back_to_review`.
 """
 
 from __future__ import annotations
@@ -297,21 +298,48 @@ def edit_answer(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, n: int, t
 def skip_job(conn: sqlite3.Connection, root: Path, jobs_dir: Path, app_id: str) -> list[str]:
     """Close a job that he does not want: stage `closed`, result "skipped by you". Returns notes."""
     job_folder(jobs_dir, app_id)
-    row = conn.execute("SELECT stage FROM applications WHERE id = ?", (app_id,)).fetchone()
+    row = conn.execute("SELECT stage, next_action FROM applications WHERE id = ?", (app_id,)).fetchone()
     if row is None:
         raise DataError("The job is not in the database.")
     if row["stage"] not in SKIPPABLE:
         raise DataError(f"A job at stage '{row['stage']}' cannot be skipped.")
+    detail = f"from stage {row['stage']}" + (f"; next action: {row['next_action']}" if row["next_action"] else "")
     with conn:
         conn.execute(
             "UPDATE applications SET stage = ?, result = ?, next_action = '', "
             "updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now') WHERE id = ?", (SKIP_STAGE, SKIP_RESULT, app_id))
-        add_event(conn, app_id, "skipped", f"from stage {row['stage']}")
+        add_event(conn, app_id, "skipped", detail)
     tracker_csv = Path(jobs_dir).parent / "tracker.csv"
     notes: list[str] = []
     if tracker_csv.is_file():
         notes = update_row(tracker_csv, app_id, {"Stage": SKIP_STAGE, "Result": SKIP_RESULT, "Next action": ""})
     return notes
+
+
+def restore_job(conn: sqlite3.Connection, jobs_dir: Path, app_id: str) -> tuple[str, list[str]]:
+    """Undo `skip_job`: the job goes back to the stage it was skipped from. Returns (stage, notes)."""
+    job_folder(jobs_dir, app_id)
+    row = conn.execute("SELECT stage, result FROM applications WHERE id = ?", (app_id,)).fetchone()
+    if row is None:
+        raise DataError("The job is not in the database.")
+    if row["stage"] != SKIP_STAGE or row["result"] != SKIP_RESULT:
+        raise DataError("Only a job that you skipped can be restored.")
+    event = conn.execute("SELECT detail FROM events WHERE application_id = ? AND kind = 'skipped' "
+                         "ORDER BY id DESC LIMIT 1", (app_id,)).fetchone()
+    m = re.match(r"from stage (.+?)(?:; next action: (.*))?$", event["detail"] if event else "")
+    if not m or m.group(1) not in SKIPPABLE:
+        raise DataError("The stage before the skip is not on record, so the job cannot be restored here.")
+    stage, next_action = m.group(1), m.group(2) or ""
+    with conn:
+        conn.execute(
+            "UPDATE applications SET stage = ?, result = '', next_action = ?, "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now') WHERE id = ?", (stage, next_action, app_id))
+        add_event(conn, app_id, "restored", f"to stage {stage}")
+    tracker_csv = Path(jobs_dir).parent / "tracker.csv"
+    notes: list[str] = []
+    if tracker_csv.is_file():
+        notes = update_row(tracker_csv, app_id, {"Stage": stage, "Result": "", "Next action": next_action})
+    return stage, notes
 
 
 assert {"Stage", "Result", "Next action"} <= set(HEADER)

@@ -187,3 +187,5 @@ tr.st-stopped td { background: var(--attention-bg); }
 .counter.over { color: var(--blocked); font-weight: 600; }
 .past > .panel { border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 14px 0 4px; margin: 0; background: none; }
 .past > .panel:first-of-type { margin-top: 8px; }
+form.inline { display: inline; }
+.flash form.inline .link { color: inherit; text-decoration: underline; font-weight: 600; }

@@ -651,3 +651,65 @@ def run_pdf_ok(conn: sqlite3.Connection, root: Path, app_id: str, *, jobs_dir: P
                      "updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now') WHERE id = ?", (APPROVED_STAGE, today, app_id))
         add_event(conn, app_id, "pdf approved", "he looked at the final page on the card")
     return notes
+
+
+def run_back_to_review(conn: sqlite3.Connection, root: Path, app_id: str, *, jobs_dir: Path | None = None,
+                       now: datetime | None = None) -> list[str]:
+    """He looked at the final page and it is not right: the job goes back to Review 1 (stage 'proposal sent').
+
+    The reverse of `run_approve`, for a built PDF that he has not approved (stage 'pdf sent'): resume.md becomes a
+    fresh copy of the base of its variant again (the approved changes are no longer in it), the final PDF and its
+    page picture move to `old-build-<time>\\` in the job folder (nothing is deleted), proposal.json and
+    answers.json lose their approval, and the resume file answer becomes the placeholder again. The package and
+    its preview stay as they were, so he approves again on the card with the ticks he wants. Returns notes."""
+    now = now or datetime.now()
+    folder = _folder(root, app_id, jobs_dir)
+    stages = _stages(conn, folder, app_id)
+    if not stages or stages[0] != BUILT_STAGE:
+        raise ReviewError(f"{app_id} is at stage {stages[0] if stages else 'none'}: only '{BUILT_STAGE}' "
+                          "(a final PDF not approved yet) can go back to the review.")
+    proposal_json = folder / "proposal.json"
+    if not proposal_json.is_file():
+        raise ReviewError("No proposal.json: there is no review to go back to.")
+    proposal = _read_json(proposal_json)
+    variant = proposal.get("variant", "")
+    if not (root / "resumes" / "src" / f"{variant}.md").is_file():
+        raise ReviewError(f"The base resume of '{variant}' is not in resumes\\src: resume.md cannot be reset.")
+
+    built = [p for p in [*folder.glob("page-*.png"), *folder.glob("*.pdf")] if p.is_file()]
+    notes: list[str] = []
+    if built:
+        aside = folder / f"old-build-{now:%Y%m%d-%H%M%S}"
+        aside.mkdir(exist_ok=True)
+        for p in built:
+            p.replace(aside / p.name)
+        notes.append(f"The final PDF and its picture moved to {aside.name}\\.")
+    fit.write_copy(root, folder, variant, now)
+    (folder / "variant.txt").write_bytes(variant.encode("utf-8"))
+
+    for key in ("approved_on", "approved_changes", "skipped_changes"):
+        proposal.pop(key, None)
+    proposal["approved"] = False
+    _write_json(proposal_json, proposal)
+    answers_json = folder / "answers.json"
+    if answers_json.is_file():
+        answers = _read_json(answers_json)
+        for f in answers.get("fields", []):
+            if f.get("kind") == "file" or f.get("type") == "file":
+                f["answer"] = FILE_ANSWER + " of this application"  # the text of formanswers before approval
+        answers["approved"] = False
+        answers.pop("approved_on", None)
+        _write_json(answers_json, answers)
+
+    notes += _update_tracker(folder.parent.parent / "tracker.csv", app_id,
+                             {"Stage": REVIEW_STAGE, "Proposal approved on": ""})
+    with conn:
+        conn.execute("UPDATE applications SET stage = ?, proposal_approved_on = '', "
+                     "updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now') WHERE id = ?", (REVIEW_STAGE, app_id))
+        add_event(conn, app_id, "back to review", "he found the final page not right")
+    if (folder / "notes.md").is_file():
+        _section_replace(folder / "notes.md", "Stage 2: PDF", "\n".join([
+            "## Stage 2: PDF", "",
+            f"{now:%Y-%m-%d %H:%M}: the final page was not right; back to Review 1 (approve again on the card).", "",
+        ]))
+    return notes

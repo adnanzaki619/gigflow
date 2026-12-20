@@ -146,8 +146,8 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         own = exc.status_code == 404 and isinstance(exc.detail, str) and exc.detail != "Not Found"
         return error_page(request, exc.status_code, exc.detail if own else "")
 
-    def flash(app_id: str, kind: str, text: str, lines: list[str] | None = None) -> None:
-        dash.flashes[app_id] = {"kind": kind, "text": text, "lines": lines or []}
+    def flash(app_id: str, kind: str, text: str, lines: list[str] | None = None, undo: str = "") -> None:
+        dash.flashes[app_id] = {"kind": kind, "text": text, "lines": lines or [], "undo": undo}
 
     def redirect(app_id: str) -> RedirectResponse:
         return RedirectResponse(f"/job/{app_id}", status_code=303)
@@ -350,7 +350,47 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
                 except data.DataError as e:
                     flash(app_id, "error", str(e))
                     return redirect(app_id)
-                flash(app_id, "ok", "Skipped. The job is closed and leaves the queue.", notes)
+                flash(app_id, "ok", "Skipped. The job is closed and leaves the queue.", notes, undo="restore")
+                return redirect(app_id)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    @app.post("/job/{app_id}/restore")
+    def restore(app_id: str):
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                try:
+                    stage, notes = data.restore_job(conn, dash.jobs_dir, app_id)
+                except data.DataError as e:
+                    flash(app_id, "error", f"Not restored: {e}")
+                    return redirect(app_id)
+                flash(app_id, "ok", f"Restored to the queue: {view.stage_label(stage)}.", notes)
+                return redirect(app_id)
+            finally:
+                conn.close()
+        finally:
+            dash.lock.release()
+
+    @app.post("/job/{app_id}/back-to-review")
+    def back_to_review(app_id: str):
+        need_job(app_id)
+        if not dash.lock.acquire(blocking=False):
+            return busy(app_id)
+        try:
+            conn = dash.conn()
+            try:
+                try:
+                    notes = review.run_back_to_review(conn, dash.root, app_id, jobs_dir=dash.jobs_dir)
+                except (review.ReviewError, FitError) as e:
+                    flash(app_id, "error", f"Not sent back: {e}")
+                    return redirect(app_id)
+                flash(app_id, "ok", "Back to Review changes. Tick the changes you want, then approve again.", notes)
                 return redirect(app_id)
             finally:
                 conn.close()

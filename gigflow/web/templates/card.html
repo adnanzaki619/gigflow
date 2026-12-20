@@ -10,6 +10,9 @@
 <div class="flash {{ flash.kind }}" role="status">
   <strong>{{ flash.text }}</strong>
   {% for line in flash.lines %}{% if line %}<div>{{ line }}</div>{% endif %}{% endfor %}
+  {% if flash.undo == 'restore' and c.skipped %}
+  <form method="post" action="/job/{{ app_id }}/restore" class="inline"><button class="link" type="submit">Undo</button></form>
+  {% endif %}
 </div>
 {% endif %}
 
@@ -53,6 +56,10 @@
   {% if c.files.final_pdf %}<a class="btn" href="/job/{{ app_id }}/f/final-pdf">Open the final PDF</a>{% endif %}
   <form method="post" action="/job/{{ app_id }}/pdf-ok" class="stack">
     <button class="btn primary" type="submit">The page is right: approve the PDF</button>
+  </form>
+  <form method="post" action="/job/{{ app_id }}/back-to-review" class="stack"
+    data-confirm="Go back to Review changes? This PDF is set aside, the resume goes back to its base text, and you approve the changes again.">
+    <button class="btn" type="submit">Not right: back to review</button>
   </form>
   {% else %}
   <p>The picture of the final page is missing. Build it again on your computer with {{ command('gigflow approve ' ~ app_id) }}.</p>
@@ -110,6 +117,11 @@
 <section class="panel">
   <h2>{{ 'Skipped' if c.skipped else 'Closed' }}</h2>
   <p>{{ 'You skipped this job. It stays out of the queue; nothing was sent anywhere.' if c.skipped else ('This job is closed: ' ~ c.result ~ '.' if c.result else 'This job is closed.') }}</p>
+  {% if c.skipped %}
+  <form method="post" action="/job/{{ app_id }}/restore" class="stack">
+    <button class="btn" type="submit">Restore to queue</button>
+  </form>
+  {% endif %}
 </section>
 {% elif c.status.group == 'applied' %}
 <section class="panel">

@@ -24,6 +24,7 @@ from gigflow.web.app import Dashboard, create_app  # noqa: E402
 JOB = "2026-01-15-example-co-mobile-engineer"
 OTHER = "2026-01-10-sample-inc-backend-developer"
 TOKEN = "t" * 43
+APP_COMMENT = re.compile(r"(?m)^\s*<!--\s*APP:")  # a line changed for this job
 
 PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + b"\x00" * 13 + b"\x00\x00\x00\x00IEND\xaeB`\x82")
 
@@ -460,6 +461,41 @@ def test_skip_is_refused_after_the_application_went_out(world, client):
     assert "cannot be skipped" in client.get(f"/job/{JOB}").text
 
 
+def test_skip_can_be_undone_from_the_flash_and_restored_later(world, client):
+    client.post(f"/job/{JOB}/skip")
+    html = client.get(f"/job/{JOB}").text
+    assert f'action="/job/{JOB}/restore" class="inline"><button class="link" type="submit">Undo</button>' in html
+    assert "Restore to queue" in html
+    assert "Undo</button>" not in client.get(f"/job/{JOB}").text  # the flash is shown once; Restore stays
+    assert client.post(f"/job/{JOB}/restore").status_code == 303
+    row = sql(world, "SELECT stage, result FROM applications WHERE id = ?", JOB)[0]
+    assert (row["stage"], row["result"]) == ("proposal sent", "")
+    tracker_row = tracker.read_rows(world.root / "applications" / "tracker.csv")[0]
+    assert (tracker_row["Stage"], tracker_row["Result"]) == ("proposal sent", "")
+    assert "Restored to the queue: Review changes." in client.get(f"/job/{JOB}").text
+    assert [r[0] for r in sql(world, "SELECT kind FROM events WHERE application_id = ? ORDER BY id", JOB)] == \
+        ["skipped", "restored"]
+
+
+def test_restore_keeps_the_next_action_and_refuses_a_job_that_was_not_skipped(world, client):
+    from gigflow.intake import NEXT_TEXT
+    conn = db.connect(world.db_path)
+    with conn:
+        conn.execute("UPDATE applications SET stage = 'intake', next_action = ? WHERE id = ?", (NEXT_TEXT, OTHER))
+    conn.close()
+    client.post(f"/job/{OTHER}/skip")
+    client.post(f"/job/{OTHER}/restore")
+    assert tuple(sql(world, "SELECT stage, next_action FROM applications WHERE id = ?", OTHER)[0]) == ("intake", NEXT_TEXT)
+    client.post(f"/job/{JOB}/restore")
+    assert "Only a job that you skipped can be restored" in client.get(f"/job/{JOB}").text
+    conn = db.connect(world.db_path)
+    with conn:
+        conn.execute("UPDATE applications SET stage = 'closed', result = 'not eligible' WHERE id = ?", (JOB,))
+    conn.close()
+    html = client.get(f"/job/{JOB}").text
+    assert "This job is closed: not eligible." in html and "Restore to queue" not in html
+
+
 # --- edit an answer ---------------------------------------------------------------------------------
 
 def test_edit_answer_changes_both_files_and_clears_the_needs_you(world, client):
@@ -767,7 +803,42 @@ def test_the_real_approve_applies_no_change_when_none_is_ticked(real_world):
     proposal = json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))
     assert proposal["approved"] is True and proposal["approved_changes"] == []
     assert proposal["skipped_changes"] == list(range(1, count + 1))
-    assert "APP:" not in (w.folder / "resume.md").read_text(encoding="utf-8-sig") and "APP:" not in before
+    assert not APP_COMMENT.search((w.folder / "resume.md").read_text(encoding="utf-8-sig"))
+    assert not APP_COMMENT.search(before)
+
+
+def test_a_final_pdf_that_is_not_right_goes_back_to_the_review(real_world):
+    w = real_world
+    dash = Dashboard(root=w.root, db_path=w.db_path, runner=w.ps)
+    client = TestClient(create_app(dash, allowed_hosts=["testserver"]), follow_redirects=False)
+    base = (w.folder / "resume.md").read_bytes()
+    approve_all(client, w)
+    assert sql_stage(w) == "pdf sent" and APP_COMMENT.search((w.folder / "resume.md").read_text(encoding="utf-8-sig"))
+    (w.folder / "page-0115-1005.png").write_bytes(b"png")
+    (w.folder / "Jane-Doe-Resume.pdf").write_bytes(b"%PDF final")
+    html = client.get(f"/job/{w.app_id}").text
+    assert f'action="/job/{w.app_id}/back-to-review"' in html and "Not right: back to review" in html
+    assert client.post(f"/job/{w.app_id}/back-to-review").status_code == 303
+    assert sql_stage(w) == "proposal sent"
+    assert not APP_COMMENT.search((w.folder / "resume.md").read_text(encoding="utf-8-sig"))
+    assert (w.folder / "resume.md").read_bytes().split(b"\r\n", 1)[1] == base.split(b"\r\n", 1)[1]  # the base again
+    assert not list(w.folder.glob("*.pdf")) and not list(w.folder.glob("page-*.png"))
+    aside = next(w.folder.glob("old-build-*"))
+    assert (aside / "Jane-Doe-Resume.pdf").read_bytes() == b"%PDF final"  # set aside, not deleted
+    proposal = json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))
+    assert proposal["approved"] is False and "approved_changes" not in proposal
+    answers = json.loads((w.folder / "answers.json").read_text(encoding="utf-8"))
+    assert answers["approved"] is False
+    assert all(f["answer"].startswith(review.FILE_ANSWER) for f in answers["fields"] if f.get("kind") == "file")
+    html = client.get(f"/job/{w.app_id}").text
+    assert "Back to Review changes." in html and 'id="approve-button"' in html
+    count = len(proposal["changes"])
+    client.post(f"/job/{w.app_id}/approve", data={"offered": str(count)})  # approve again, now without changes
+    assert sql_stage(w) == "pdf sent"
+    assert json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))["approved_changes"] == []
+    client.post(f"/job/{w.app_id}/back-to-review")
+    client.post(f"/job/{w.app_id}/back-to-review")  # twice: the second is refused, the job is at the review
+    assert "Not sent back" in client.get(f"/job/{w.app_id}").text
 
 
 def sql_stage(w):

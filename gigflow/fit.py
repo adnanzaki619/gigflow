@@ -293,13 +293,7 @@ def _switch_resume(root: Path, folder: Path, variant: str, when: datetime) -> li
             if current != variant:
                 return [f"resume.md has changes for this job: not replaced (it stays on '{current}')."]
         elif source.is_file() and (current != variant or _body(text) != _body(_read(source))):
-            header = (
-                f"<!-- Application copy for {folder.name}. Base: resumes\\src\\{variant}.md, "
-                f"copied on {when:%Y-%m-%d %H:%M}. Change only this copy for this job post. "
-                'Put a comment that starts with "APP:" above each line that you change. -->'
-            )
-            lines = [header, *_read(source).splitlines()]
-            resume.write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
+            write_copy(root, folder, variant, when)
             messages.append(f"resume.md replaced with the '{variant}' base." if current != variant
                             else f"resume.md refreshed: its '{variant}' base in resumes\\src changed since it was copied.")
     if marker.is_file() or resume.is_file():
@@ -308,6 +302,21 @@ def _switch_resume(root: Path, folder: Path, variant: str, when: datetime) -> li
 
 
 refresh_resume = _switch_resume  # the name for a call that keeps the variant
+
+
+def write_copy(root: Path, folder: Path, variant: str, when: datetime) -> bool:
+    """Write resume.md of a job folder as a fresh copy of the base of `variant`. False if the base is missing."""
+    source = root / "resumes" / "src" / f"{variant}.md"
+    if not source.is_file():
+        return False
+    header = (
+        f"<!-- Application copy for {folder.name}. Base: resumes\\src\\{variant}.md, "
+        f"copied on {when:%Y-%m-%d %H:%M}. Change only this copy for this job post. "
+        'Put a comment that starts with "APP:" above each line that you change. -->'
+    )
+    lines = [header, *_read(source).splitlines()]
+    (folder / "resume.md").write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
+    return True
 
 
 def _body(text: str) -> str:
