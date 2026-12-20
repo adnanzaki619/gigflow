@@ -128,3 +128,4 @@ tr.st-stopped td { background: #fff7e0; }
   table.check td:nth-child(2)::before { content: "Decided: "; color: #667; }
   table.check td:nth-child(3)::before { content: "The page shows: "; color: #667; }
 }
+.bar-note { flex: 1 0 100%; text-align: center; font-weight: 600; color: var(--warn); padding: 4px 0; }

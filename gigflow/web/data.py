@@ -141,6 +141,7 @@ def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: P
     for a in card.get("answers", []):
         a["editable"] = card["open"] and a.get("kind") != "file" and not str(a.get("answer", "")).startswith(
             review.FILE_ANSWER)
+    card["open_answers"] = open_answers(card)
     card["review2"] = load_review2(data_dir, app_id)
     card["files"] = {
         "preview_page": newest(folder / review.PREVIEW, "page-*.png") is not None,
@@ -149,6 +150,29 @@ def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: P
         "final_pdf": newest(folder, "*.pdf") is not None,
     }
     return card
+
+
+def open_answers(card: dict[str, Any]) -> list[dict[str, Any]]:
+    """The form answers that still need him: a "needs you" entry, or a required text answer that is empty.
+
+    One entry per field, in the order of the form: {"n", "field", "reason"}."""
+    by_n: dict[int, dict[str, Any]] = {}
+    answers = {a.get("n"): a for a in card.get("answers", []) if isinstance(a, dict)}
+    for x in card.get("needs_person", []) or []:
+        if not isinstance(x, dict):
+            continue
+        n = x.get("n")
+        a = answers.get(n)
+        if a is not None and str(a.get("answer", "")).strip() and not a.get("needs_person"):
+            continue  # answered since the package was made
+        by_n.setdefault(n, {"n": n, "field": x.get("field", ""), "reason": x.get("reason", "")})
+    for n, a in answers.items():
+        if a.get("kind") == "file" or str(a.get("answer", "")).startswith(review.FILE_ANSWER):
+            continue
+        if a.get("needs_person") or (a.get("required") and not str(a.get("answer", "")).strip()):
+            by_n.setdefault(n, {"n": n, "field": a.get("field", ""),
+                                "reason": a.get("needs_person") or "required, and still empty"})
+    return sorted(by_n.values(), key=lambda x: (x["n"] is None, x["n"] or 0))
 
 
 def newest(folder: Path, pattern: str) -> Path | None:

@@ -189,7 +189,7 @@ def test_card_shows_the_whole_package(client):
                  "Needs you (1)", "READY.", "27 checks pass", "How this package was made", "R16", "WR8"]:
         assert text in html, text
     assert f'src="/job/{JOB}/f/preview-page"' in html
-    assert 'name="change" value="3"' in html and 'name="action" value="all"' in html
+    assert 'name="change" value="3"' in html and 'id="approve-button"' in html and "Approve 3 changes" in html
     assert 'rel="noopener noreferrer"' in html
     assert "manifest.webmanifest" in html and "apple-touch-icon" in html
 
@@ -214,7 +214,7 @@ def test_card_shows_keywords_before_edits_and_approval(world):
             {"item": "<bad>", "priority": "preferred", "class": "D", "status": "Needs confirmation"}]
     wjson(world.folder / "review1.json", package(keywords=rows))
     html = make_client(world)[0].get(f"/job/{JOB}").text
-    assert html.index("Keyword coverage") < html.index("Old summary text.") < html.index("Approve all")
+    assert html.index("Keyword coverage") < html.index("Old summary text.") < html.index("Approve 3 changes")
     assert html.index(">Required<") < html.index(">Preferred<")
     assert "Needs confirmation" in html and "&lt;bad&gt;" in html and "<bad>" not in html
 
@@ -234,13 +234,13 @@ def test_card_text_is_escaped(world):
 def test_card_of_a_job_without_package(client):
     html = client.get(f"/job/{OTHER}").text
     assert "no Review 1 package" in html.replace("has no Review 1 package", "no Review 1 package")
-    assert 'name="action"' not in html
+    assert 'id="approve-button"' not in html
 
 
 def test_card_of_not_eligible_job_has_no_approve_buttons(world):
     wjson(world.folder / "review1.json", package(eligible=False, eligibility_reason="Needs citizenship."))
     html = make_client(world)[0].get(f"/job/{JOB}").text
-    assert "Not eligible." in html and "Needs citizenship." in html and 'name="action"' not in html
+    assert "Not eligible." in html and "Needs citizenship." in html and 'id="approve-button"' not in html
     assert "Skip this job" in html
 
 
@@ -277,48 +277,77 @@ def test_security_headers(client):
 
 # --- approve ---------------------------------------------------------------------------------------
 
-def test_approve_all_calls_the_approve_code_and_reports_once(world):
+def test_approve_with_every_change_ticked_calls_the_approve_code_and_reports_once(world):
     client, dash = make_client(world)
-    r = client.post(f"/job/{JOB}/approve", data={"action": "all"})
+    r = client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]})
     assert r.status_code == 303 and r.headers["location"] == f"/job/{JOB}"
-    assert world.recorder.calls == [{"id": JOB, "changes": None, "skip": None}]
+    assert world.recorder.calls == [{"id": JOB, "changes": [1, 2, 3], "skip": []}]
     html = client.get(f"/job/{JOB}").text
     assert "Approved. The final PDF is built." in html and "27 checks pass" in html and "a note" in html
     assert "Approved. The final PDF" not in client.get(f"/job/{JOB}").text  # shown once
 
 
-def test_approve_ticked_changes_only(world, client):
-    client.post(f"/job/{JOB}/approve", data={"action": "selected", "change": ["3", "1", "3"]})
-    assert world.recorder.calls == [{"id": JOB, "changes": [1, 3], "skip": None}]
+def test_approve_skips_every_change_that_is_not_ticked(world, client):
+    client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["3", "1", "3"]})
+    assert world.recorder.calls == [{"id": JOB, "changes": [1, 3], "skip": [2]}]
 
 
-def test_approve_ticked_with_nothing_ticked_does_not_approve(world, client):
-    client.post(f"/job/{JOB}/approve", data={"action": "selected"})
-    assert world.recorder.calls == []
-    assert "No change is ticked" in client.get(f"/job/{JOB}").text
-
-
-def test_approve_without_changes_skips_every_change(world, client):
-    client.post(f"/job/{JOB}/approve", data={"action": "none"})
+def test_approve_with_nothing_ticked_approves_no_change(world, client):
+    client.post(f"/job/{JOB}/approve", data={"offered": "3"})
     assert world.recorder.calls == [{"id": JOB, "changes": None, "skip": [1, 2, 3]}]
 
 
-def test_approve_unknown_action_and_unknown_change(world, client):
-    client.post(f"/job/{JOB}/approve", data={"action": "submit"})
-    assert world.recorder.calls == [] and "Unknown action" in client.get(f"/job/{JOB}").text
-    client.post(f"/job/{JOB}/approve", data={"action": "selected", "change": "abc"})
+def test_approve_never_applies_an_unticked_change_whatever_else_is_posted(world, client):
+    # the old buttons sent action=all or action=none: the action is ignored, only the ticks count
+    client.post(f"/job/{JOB}/approve", data={"offered": "3", "action": "all"})
+    client.post(f"/job/{JOB}/approve", data={"offered": "3", "action": "all", "change": "2"})
+    assert world.recorder.calls == [{"id": JOB, "changes": None, "skip": [1, 2, 3]},
+                                    {"id": JOB, "changes": [2], "skip": [1, 3]}]
+
+
+def test_approve_refuses_a_page_older_than_the_package_and_an_unknown_change(world, client):
+    client.post(f"/job/{JOB}/approve", data={"offered": "2", "change": ["1", "2"]})
+    assert "made again since this page loaded" in client.get(f"/job/{JOB}").text
+    client.post(f"/job/{JOB}/approve", data={"change": ["1"]})  # no count: an old page
+    client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["4"]})
+    assert "no change 4" in client.get(f"/job/{JOB}").text
+    client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": "abc"})
     assert world.recorder.calls == []
+
+
+def test_the_bar_names_open_answers_and_asks_before_approving(world, client):
+    html = client.get(f"/job/{JOB}").text
+    assert '<a class="bar-note" href="#answer-4">1 answer still needs you</a>' in html
+    assert 'data-confirm="1 answer still needs you.' in html
+    client.post(f"/job/{JOB}/answer/4", data={"text": "CAD 150,000"})
+    html = client.get(f"/job/{JOB}").text
+    assert "still needs you" not in html and "data-confirm=\"1 answer" not in html
+
+
+def test_a_required_answer_left_empty_counts_as_open_even_without_a_needs_you_entry(world):
+    doc = package()
+    doc["answers"][2]["answer"] = ""
+    wjson(world.folder / "review1.json", doc)
+    html = make_client(world)[0].get(f"/job/{JOB}").text
+    assert "2 answers still need you" in html and 'href="#answer-3"' in html
+
+
+def test_typed_but_unsaved_answers_are_guarded_in_the_page_script(client):
+    html = client.get(f"/job/{JOB}").text
+    assert 'data-editor="3"' in html
+    js = client.get("/static/app.js").text
+    assert "beforeunload" in js and "not saved" in js and "defaultValue" in js
 
 
 def test_approve_refusal_is_shown_and_nothing_else_happens(world):
     client, _ = make_client(world, approver=Recorder(error=review.ReviewError("the job is at the wrong stage")))
-    assert client.post(f"/job/{JOB}/approve", data={"action": "all"}).status_code == 303
+    assert client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]}).status_code == 303
     assert "Not approved: the job is at the wrong stage" in client.get(f"/job/{JOB}").text
 
 
 def test_approve_with_a_build_that_is_not_ready(world):
     client, _ = make_client(world, approver=Recorder(ready=False))
-    client.post(f"/job/{JOB}/approve", data={"action": "all"})
+    client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]})
     html = client.get(f"/job/{JOB}").text
     assert "NOT READY" in html and "exactly 1 page" in html and "Point 2 adds a line." in html
 
@@ -326,7 +355,7 @@ def test_approve_with_a_build_that_is_not_ready(world):
 def test_an_unexpected_error_names_only_its_class_in_page_and_log(world, caplog):
     client, _ = make_client(world, approver=Recorder(error=RuntimeError("Example Co secret detail")))
     with caplog.at_level(logging.DEBUG):
-        client.post(f"/job/{JOB}/approve", data={"action": "all"})
+        client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]})
         html = client.get(f"/job/{JOB}").text
     assert "RuntimeError" in html and "secret detail" not in html
     assert "secret detail" not in caplog.text and "Example Co" not in caplog.text
@@ -336,7 +365,7 @@ def test_a_running_action_blocks_another(world):
     client, dash = make_client(world)
     assert dash.lock.acquire(blocking=False)
     try:
-        client.post(f"/job/{JOB}/approve", data={"action": "all"})
+        client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]})
     finally:
         dash.lock.release()
     assert world.recorder.calls == []
@@ -355,7 +384,7 @@ def test_after_approval_the_card_shows_the_result_and_no_buttons(world):
     conn.close()
     html = make_client(world)[0].get(f"/job/{JOB}").text
     assert "pdf approved" in html and "changes 1, 3; skipped 2" in html
-    assert 'name="action"' not in html and "/f/final-pdf" in html and "Edit this answer" not in html
+    assert 'id="approve-button"' not in html and "/f/final-pdf" in html and "Edit this answer" not in html
     assert make_client(world)[0].get(f"/job/{JOB}/f/final-pdf").content.endswith(b"final")
 
 
@@ -369,7 +398,7 @@ def test_skip_closes_the_job_in_database_and_tracker(world, client):
     tracker_row = tracker.read_rows(world.root / "applications" / "tracker.csv")[0]
     assert (tracker_row["Stage"], tracker_row["Result"]) == ("closed", "skipped by you")
     html = client.get(f"/job/{JOB}").text
-    assert "Skipped. The job is closed" in html and "Skipped by you." in html and 'name="action"' not in html
+    assert "Skipped. The job is closed" in html and "Skipped by you." in html and 'id="approve-button"' not in html
     assert "skipped" in client.get("/").text
 
 
@@ -630,7 +659,9 @@ def test_the_real_package_shows_and_approves(real_world):
     client = TestClient(create_app(dash, allowed_hosts=["testserver"]), follow_redirects=False)
     html = client.get(f"/job/{w.app_id}").text
     assert "Example Co" in html and "Mobile Engineer" in html and 'name="change"' in html
-    assert client.post(f"/job/{w.app_id}/approve", data={"action": "all"}).status_code == 303
+    count = len(json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))["changes"])
+    ticked = [str(n) for n in range(1, count + 1)]
+    assert client.post(f"/job/{w.app_id}/approve", data={"offered": str(count), "change": ticked}).status_code == 303
     assert ("build-application.ps1", ["-Id", w.app_id]) in w.ps.calls
     html = client.get(f"/job/{w.app_id}").text
     assert "Approved. The final PDF is built." in html
@@ -646,6 +677,20 @@ def test_the_real_package_shows_and_approves(real_world):
     assert "pdf approved" in client.get("/").text
     assert client.post(f"/job/{w.app_id}/pdf-ok").status_code == 303  # twice: refused with a message
     assert "Not approved" in client.get(f"/job/{w.app_id}").text
+
+
+def test_the_real_approve_applies_no_change_when_none_is_ticked(real_world):
+    w = real_world
+    dash = Dashboard(root=w.root, db_path=w.db_path, runner=w.ps)
+    client = TestClient(create_app(dash, allowed_hosts=["testserver"]), follow_redirects=False)
+    before = (w.folder / "resume.md").read_text(encoding="utf-8-sig")
+    count = len(json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))["changes"])
+    assert count >= 1
+    client.post(f"/job/{w.app_id}/approve", data={"offered": str(count)})
+    proposal = json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))
+    assert proposal["approved"] is True and proposal["approved_changes"] == []
+    assert proposal["skipped_changes"] == list(range(1, count + 1))
+    assert "APP:" not in (w.folder / "resume.md").read_text(encoding="utf-8-sig") and "APP:" not in before
 
 
 def sql_stage(w):
@@ -697,10 +742,16 @@ def review2_for(w, *, dry_run=False):
 def approved_job(w):
     dash = Dashboard(root=w.root, db_path=w.db_path, runner=w.ps)
     client = TestClient(create_app(dash, allowed_hosts=["testserver"]), follow_redirects=False)
-    client.post(f"/job/{w.app_id}/approve", data={"action": "all"})
+    approve_all(client, w)
     (w.folder / "page-0115-1005.png").write_bytes(b"png")
     client.post(f"/job/{w.app_id}/pdf-ok")
     return client
+
+
+def approve_all(client, w):
+    count = len(json.loads((w.folder / "proposal.json").read_text(encoding="utf-8"))["changes"])
+    return client.post(f"/job/{w.app_id}/approve",
+                       data={"offered": str(count), "change": [str(n) for n in range(1, count + 1)]})
 
 
 def test_review2_card_and_the_submitted_step_write_the_records(real_world):

@@ -2,34 +2,63 @@
 (function () {
   "use strict";
 
-  // Tick all / untick all, and the count on the "Approve ticked" button.
-  var selected = document.getElementById("approve-selected");
+  // The approve button says what it will do: "Approve 2 changes", "Approve 1 of 2 changes", "Approve without changes".
+  var approve = document.getElementById("approve-button");
   function boxes() { return document.querySelectorAll('input[name="change"]'); }
-  function count() {
-    if (!selected) return;
+  function label() {
+    if (!approve) return;
+    var total = parseInt(approve.getAttribute("data-total"), 10) || 0;
     var n = 0;
     boxes().forEach(function (b) { if (b.checked) n += 1; });
-    selected.textContent = "Approve ticked (" + n + ")";
-    selected.disabled = n === 0;
+    var text;
+    if (n === 0) text = "Approve without changes";
+    else if (n === total) text = n === 1 ? "Approve 1 change" : "Approve " + n + " changes";
+    else text = "Approve " + n + " of " + total + " changes";
+    approve.textContent = text;
   }
   document.querySelectorAll("[data-check]").forEach(function (button) {
     button.addEventListener("click", function () {
       var on = button.getAttribute("data-check") === "all";
       boxes().forEach(function (b) { b.checked = on; });
-      count();
+      label();
     });
   });
-  boxes().forEach(function (b) { b.addEventListener("change", count); });
-  count();
+  boxes().forEach(function (b) { b.addEventListener("change", label); });
+  label();
+
+  // Answers typed but not saved: each answer is its own form, so its text would be lost on approve or on leaving.
+  function unsaved() {
+    var out = [];
+    document.querySelectorAll("[data-editor]").forEach(function (box) {
+      if (box.value !== box.defaultValue) out.push(box.getAttribute("data-editor"));
+    });
+    return out;
+  }
+  var leaving = false;
+  window.addEventListener("beforeunload", function (event) {
+    if (!leaving && unsaved().length) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
 
   // Ask before a form that says so; show that a slow action is running and stop double taps.
   document.querySelectorAll("form").forEach(function (form) {
     form.addEventListener("submit", function (event) {
+      var questions = [];
+      var own = form.querySelector("[data-editor]");
+      var lost = unsaved().filter(function (n) { return !own || own.getAttribute("data-editor") !== n; });
+      if (lost.length) {
+        questions.push((lost.length === 1 ? "Answer " + lost[0] + " has" : "Answers " + lost.join(", ") + " have") +
+          " changes that are not saved and will be lost.");
+      }
       var question = form.getAttribute("data-confirm");
-      if (question && !window.confirm(question)) {
+      if (question) questions.push(question);
+      if (questions.length && !window.confirm(questions.join("\n\n") + (question ? "" : " Go on?"))) {
         event.preventDefault();
         return;
       }
+      leaving = true;
       var busy = form.getAttribute("data-busy");
       var id = form.getAttribute("id");
       setTimeout(function () {  // after the browser has read the clicked button

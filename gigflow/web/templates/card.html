@@ -219,7 +219,7 @@
     {% if a.editable %}
     <details class="edit"><summary>Edit this answer</summary>
       <form method="post" action="/job/{{ app_id }}/answer/{{ a.n }}" class="stack">
-        <textarea name="text" rows="7" maxlength="{{ a.limit or 20000 }}" aria-label="Answer {{ a.n }}">{{ a.answer }}</textarea>
+        <textarea name="text" rows="7" maxlength="{{ a.limit or 20000 }}" aria-label="Answer {{ a.n }}" data-editor="{{ a.n }}">{{ a.answer }}</textarea>
         <button class="btn" type="submit">Save my text</button>
       </form>
     </details>
@@ -247,17 +247,19 @@
 {% endif %}
 
 {% if c.open %}
-<form id="approve" method="post" action="/job/{{ app_id }}/approve" data-busy="Building the PDF. This takes up to a minute."></form>
+{% set total = c.changes|length %}
+{% set needs = c.open_answers|length %}
+{% set needs_text = needs ~ (' answer still needs' if needs == 1 else ' answers still need') ~ ' you' %}
+<form id="approve" method="post" action="/job/{{ app_id }}/approve" data-busy="Building the PDF. This takes up to a minute."
+  {% if needs %}data-confirm="{{ needs_text }}. The form will be filled without {{ 'it' if needs == 1 else 'them' }}. Approve anyway?"{% endif %}>
+  <input type="hidden" name="offered" value="{{ total }}">
+</form>
 <div class="bar">
-  <button class="btn primary" type="submit" form="approve" name="action" value="all">Approve all{{ ' (' ~ c.changes|length ~ ')' if c.changes }}</button>
-  {% if c.changes %}<button class="btn" type="submit" form="approve" name="action" value="selected" id="approve-selected">Approve ticked</button>{% endif %}
+  {% if needs %}<a class="bar-note" href="#answer-{{ c.open_answers[0].n }}">{{ needs_text }}</a>{% endif %}
+  <button class="btn primary" type="submit" form="approve" id="approve-button" data-total="{{ total }}">
+    {%- if total == 0 %}Approve without changes{% elif total == 1 %}Approve 1 change{% else %}Approve {{ total }} changes{% endif -%}
+  </button>
 </div>
-{% if c.changes %}
-<details class="panel"><summary>More</summary>
-  <p>Approve the resume without any of the changes:</p>
-  <button class="btn" type="submit" form="approve" name="action" value="none">Approve, no changes</button>
-</details>
-{% endif %}
 <div class="bar-space"></div>
 {% endif %}
 

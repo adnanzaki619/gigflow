@@ -217,32 +217,31 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         return redirect(app_id)
 
     @app.post("/job/{app_id}/approve")
-    def approve(app_id: str, action: str = Form("all"), change: list[int] = Form(default=[])):
+    def approve(app_id: str, change: list[int] = Form(default=[]), offered: int = Form(-1)):
+        """Approve exactly the ticked changes: every change that is not ticked is skipped, none ticked means none.
+
+        `offered` is the number of changes the page showed: a package made again since then is refused, so a tick
+        never lands on a change that was not on the screen."""
         need_job(app_id)
         if not dash.lock.acquire(blocking=False):
             return busy(app_id)
         try:
             conn = dash.conn()
             try:
-                changes: list[int] | None
-                skip: list[int] | None = None
                 package = _load_json(dash.jobs_dir / app_id / "proposal.json")
-                offered = list(range(1, len(package.get("changes", [])) + 1))
-                if action == "all":
-                    changes = None
-                elif action == "selected":
-                    if not change:
-                        flash(app_id, "error", "No change is ticked. Tick the changes you approve, or use "
-                                               "'Approve all', or 'Approve, no changes'.")
-                        return redirect(app_id)
-                    changes = sorted(set(change))
-                elif action == "none":
-                    changes, skip = None, offered
-                else:
-                    flash(app_id, "error", "Unknown action.")
+                numbers = list(range(1, len(package.get("changes", [])) + 1))
+                if offered != len(numbers):
+                    flash(app_id, "error", "Not approved: the changes were made again since this page loaded. "
+                                           "Look at them again, then approve.")
                     return redirect(app_id)
+                chosen = sorted(set(change))
+                unknown = [n for n in chosen if n not in numbers]
+                if unknown:
+                    flash(app_id, "error", f"Not approved: there is no change {unknown[0]}.")
+                    return redirect(app_id)
+                skipped = [n for n in numbers if n not in chosen]
                 try:
-                    result = dash.approver(conn, dash.root, app_id, changes=changes, skip=skip,
+                    result = dash.approver(conn, dash.root, app_id, changes=chosen or None, skip=skipped,
                                            jobs_dir=dash.jobs_dir, runner=dash.runner)
                 except (review.ReviewError, FitError) as e:
                     flash(app_id, "error", f"Not approved: {e}")
