@@ -219,7 +219,8 @@ def test_read_target_reports_a_refused_board():
 def test_sample_config_loads():
     config = discover.load_config(Path(__file__).resolve().parent.parent / "examples" / "discover-sample.toml")
     assert [t.name for t in config.targets] == ["Example Robotics", "Sample Labs", "Demo Apps", "Sample Solar",
-                                               "Example Retail Group", "Demo Bank", "Placeholder Inc"]
+                                               "Example Retail Group", "Demo Bank", "Sample Studio", "Example Mobility",
+                                               "Demo Health", "Sample Payroll Tools", "Placeholder Inc"]
     assert config.targets[1].max_applications == 5 and config.rules.max_years == 5
 
 

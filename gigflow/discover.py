@@ -35,7 +35,8 @@ from .sources import Found, Target
 FILE_NAME = "discover.toml"
 FIT_ORDER = {"high": 0, "medium": 1, "low": 2, "": 3}
 # These boards list every open post: a post missing from a board read completely is closed.
-FULL_BOARDS = ("greenhouse", "ashby", "lever", "jazzhr", "smartrecruiters", "workday")
+FULL_BOARDS = ("greenhouse", "ashby", "lever", "jazzhr", "smartrecruiters", "workday", "workable", "recruitee", "bamboohr",
+               "rippling")
 OPEN_LEAD = ("new", "kept")
 DONE_STAGES = ("applied", "interview", "offer", "rejected", "withdrawn", "closed")
 
@@ -77,7 +78,8 @@ def _strings(value, where: str) -> tuple[str, ...]:
 
 
 def load_config(path: Path) -> Config:
-    """Companies (`[[company]]` with greenhouse / ashby / lever / jazzhr / smartrecruiters board names, a `workday`
+    """Companies (`[[company]]` with greenhouse / ashby / lever / jazzhr / smartrecruiters / workable / recruitee /
+    bamboohr / rippling board names, a `workday`
     career-site link with optional `workday_search` terms, and `pages`), `[rules]`, `[sources]` and `[exclude]`
     (excluded industries / employers: `companies`, `industries`, `name_words`)."""
     try:
@@ -98,22 +100,30 @@ def load_config(path: Path) -> Config:
             lever_region=str(item.get("lever_region", "")).strip(), pages=tuple(str(p) for p in pages),
             jazzhr=str(item.get("jazzhr", "")).strip(), smartrecruiters=str(item.get("smartrecruiters", "")).strip(),
             workday=str(item.get("workday", "")).strip(),
+            workable=str(item.get("workable", "")).strip(), recruitee=str(item.get("recruitee", "")).strip(),
+            bamboohr=str(item.get("bamboohr", "")).strip(), rippling=str(item.get("rippling", "")).strip(),
             workday_search=_strings(item.get("workday_search", []), f"{path}: workday_search of company {n}"),
             sponsors=bool(item.get("sponsors", False)), growth=str(item.get("growth", "")).strip(), max_applications=int(item.get("max_applications", 0)),
             window_days=int(item.get("window_days", 0)),
             industries=_strings(item.get("industry", []), f"{path}: industry of company {n}"),
         )
         if not (target.greenhouse or target.ashby or target.lever or target.jazzhr or target.smartrecruiters
-                or target.workday or target.pages):
+                or target.workday or target.workable or target.recruitee or target.bamboohr or target.rippling
+                or target.pages):
             raise DiscoverError(f"{path}: company {target.name} has no board and no page")
         if target.workday:
             try:
                 sources.workday_site(target.workday)
             except ValueError as e:
                 raise DiscoverError(f"{path}: workday of {target.name}: {e}") from None
-        for name, value in (("jazzhr", target.jazzhr), ("smartrecruiters", target.smartrecruiters)):
+        for name, value in (("jazzhr", target.jazzhr), ("smartrecruiters", target.smartrecruiters),
+                            ("workable", target.workable), ("rippling", target.rippling)):
             if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
                 raise DiscoverError(f"{path}: {name} of {target.name} must be a board name, not a link: {value}")
+        for name, value in (("recruitee", target.recruitee), ("bamboohr", target.bamboohr)):
+            if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", value):
+                raise DiscoverError(f"{path}: {name} of {target.name} must be a board name (the part before "
+                                    f".{name}.com), not a link: {value}")
         for url in target.pages:
             if urllib.parse.urlsplit(url).scheme != "https":
                 raise DiscoverError(f"{path}: page of {target.name} is not an https link: {url}")

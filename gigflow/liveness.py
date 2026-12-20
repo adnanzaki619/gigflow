@@ -3,11 +3,12 @@
 Stale posts are the common failure of job lists built from public data, so every post the filters keep is checked
 once more before it reaches the list:
 - The source itself says the post is closed: a Workday post that no longer takes applications, a SmartRecruiters
-  post marked inactive, a JazzHR post page that answers 404 or 410.
-- Its schema.org `validThrough` day has passed (careers pages, JazzHR, Workday).
-- A post from a source whose answer in this run is the board's own current state (the Greenhouse, Ashby and Lever
-  lists, a JazzHR, SmartRecruiters or Workday post page read in this run, the HN thread read in this run) needs no
-  second request.
+  post marked inactive, a BambooHR opening that is no longer open, a JazzHR, BambooHR or Rippling post page that
+  answers 404 or 410.
+- Its closing day has passed (schema.org `validThrough` on careers pages, JazzHR, Workday; Recruitee `close_at`).
+- A post from a source whose answer in this run is the board's own current state (the Greenhouse, Ashby, Lever,
+  Workable, Recruitee, BambooHR and Rippling lists, a JazzHR, SmartRecruiters or Workday post page read in this run,
+  the HN thread read in this run) needs no second request.
 - Anything else (a post of a careers listing page whose own page was not read in this run) is fetched again from its
   own link with the rules of `recheck.check` (HTTP 404 or 410, a page that says it is closed, a redirect away).
 A check that cannot be made (refused, network error) keeps the post, with a blocker that says so.
@@ -22,7 +23,8 @@ from . import sources
 from .sources import Found
 
 EXPIRED = "expired: closed at its source"
-FRESH = ("greenhouse", "ashby", "lever", "jazzhr", "smartrecruiters", "workday", "hn")
+FRESH = ("greenhouse", "ashby", "lever", "jazzhr", "smartrecruiters", "workday", "workable", "recruitee", "bamboohr",
+         "rippling", "hn")
 
 
 def check(fetcher: sources.Fetcher, found: Found, today: date, read_urls: Iterable[str] = (),

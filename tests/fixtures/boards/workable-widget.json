@@ -1,0 +1,48 @@
+{
+  "name": "Acme Co",
+  "description": "<p>Acme Co builds made-up tools for testing.</p>",
+  "jobs": [
+    {
+      "title": "Android Engineer",
+      "shortcode": "A1B2C3D4E5",
+      "code": "",
+      "employment_type": "Full-time",
+      "telecommuting": true,
+      "department": "Engineering",
+      "url": "https://apply.workable.com/j/A1B2C3D4E5",
+      "shortlink": "https://apply.workable.com/j/A1B2C3D4E5",
+      "application_url": "https://apply.workable.com/j/A1B2C3D4E5/apply",
+      "published_on": "2030-05-02",
+      "created_at": "2030-05-01",
+      "country": "Canada",
+      "city": "Toronto",
+      "state": "Ontario",
+      "education": "",
+      "experience": "",
+      "function": "Engineering",
+      "industry": "Computer Software",
+      "locations": [
+        {"country": "Canada", "countryCode": "CA", "city": "Toronto", "region": "Ontario", "hidden": false},
+        {"country": "Canada", "countryCode": "CA", "city": "Ottawa", "region": "Ontario", "hidden": false},
+        {"country": "Canada", "countryCode": "CA", "city": "Hidden Town", "region": "Ontario", "hidden": true}
+      ],
+      "description": "<p>You have 3 years of experience building Android apps in <strong>Kotlin</strong>.</p>"
+    },
+    {
+      "title": "  Office   Manager ",
+      "shortcode": "F6G7H8J9K0",
+      "employment_type": "Part-time",
+      "telecommuting": false,
+      "url": "",
+      "shortlink": "",
+      "published_on": "",
+      "created_at": "2030-04-20",
+      "country": "United Kingdom",
+      "city": "London",
+      "state": "England",
+      "locations": [],
+      "description": ""
+    },
+    {"title": "No shortcode"}
+  ]
+}

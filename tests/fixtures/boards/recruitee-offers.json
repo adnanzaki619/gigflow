@@ -1,0 +1,48 @@
+{
+  "offers": [
+    {
+      "id": 4400101,
+      "slug": "android-developer",
+      "guid": "abc123",
+      "title": "Android Developer",
+      "company_name": "Acme Co B.V.",
+      "status": "published",
+      "careers_url": "https://acmeco.recruitee.com/o/android-developer",
+      "careers_apply_url": "https://acmeco.recruitee.com/o/android-developer/c/new",
+      "location": "Toronto, Ontario, Canada",
+      "locations": [{"id": 1, "name": "Toronto", "city": "Toronto", "state": "Ontario", "country": "Canada", "country_code": "CA"}],
+      "city": "Toronto",
+      "state_name": "Ontario",
+      "country": "Canada",
+      "country_code": "CA",
+      "remote": true,
+      "hybrid": false,
+      "on_site": false,
+      "description": "<p>You have 3 years of experience building Android apps in Kotlin.</p>",
+      "requirements": "<ul><li>Jetpack Compose</li></ul>",
+      "employment_type_code": "fulltime_permanent",
+      "published_at": "2030-05-04 09:47:05 UTC",
+      "created_at": "2030-05-01 08:00:00 UTC",
+      "close_at": "2030-07-01 00:00:00 UTC",
+      "salary": {"min": "90000", "max": "120000", "period": "year", "currency": "CAD"}
+    },
+    {
+      "id": 4400102,
+      "slug": "warehouse-lead",
+      "title": "Warehouse Lead",
+      "company_name": "Acme Co B.V.",
+      "status": "published",
+      "careers_url": "",
+      "location": "Utrecht, Netherlands",
+      "locations": [],
+      "remote": false,
+      "description": "<p>Lead the made-up warehouse.</p>",
+      "requirements": "",
+      "employment_type_code": "parttime",
+      "published_at": "2030-04-28 10:00:00 UTC",
+      "close_at": null,
+      "salary": {"min": null, "max": null, "period": null, "currency": null}
+    },
+    {"id": 4400103, "title": "Draft Post", "status": "draft"}
+  ]
+}

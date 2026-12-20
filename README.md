@@ -25,7 +25,7 @@ stopping before Submit. You approve each change and click Submit yourself.
 flowchart TB
     subgraph find ["1 · Find"]
         direction LR
-        A["<b>Discovery</b><br/>Greenhouse, Ashby, Lever,<br/>JazzHR, SmartRecruiters,<br/>Workday, JSON-LD pages"] --> B["<b>Filters + liveness</b><br/>role, level, place, visa;<br/>closed posts dropped"] --> C["<b>Fit check</b><br/>eligibility, resume variant,<br/>keyword table"]
+        A["<b>Discovery</b><br/>Greenhouse, Ashby, Lever,<br/>JazzHR, SmartRecruiters, Workday,<br/>Workable, Recruitee, BambooHR,<br/>Rippling, JSON-LD pages"] --> B["<b>Filters + liveness</b><br/>role, level, place, visa;<br/>closed posts dropped"] --> C["<b>Fit check</b><br/>eligibility, resume variant,<br/>keyword table"]
     end
     subgraph draft ["2 · Draft and check"]
         direction LR
@@ -102,7 +102,7 @@ installed Chrome.
 
 | Command | What it does |
 | --- | --- |
-| `gigflow discover` | Reads the public boards of the companies in a discovery file (Greenhouse, Ashby, Lever, JazzHR, SmartRecruiters, Workday, schema.org `JobPosting` pages; experimental: the Hacker News "Who is hiring" thread). Filters by role, level, place, visa and clearance; skips jobs already tracked and excluded employers; drops closed posts; fit-checks the most likely posts and writes a ranked Markdown list. Obeys robots.txt and never retries a refusal. `--recheck` marks closed posts in older lists. |
+| `gigflow discover` | Reads the public boards of the companies in a discovery file (Greenhouse, Ashby, Lever, JazzHR, SmartRecruiters, Workday, Workable, Recruitee, BambooHR, Rippling, schema.org `JobPosting` pages; experimental: the Hacker News "Who is hiring" thread). Filters by role, level, place, visa and clearance; skips jobs already tracked and excluded employers; drops closed posts; fit-checks the most likely posts and writes a ranked Markdown list. Obeys robots.txt and never retries a refusal. `--recheck` marks closed posts in older lists. |
 | `gigflow intake <url>` | Saves the posting, a job folder and a database row. No model call. |
 | `gigflow fit <job>` | One model call: eligibility, best resume variant, fit, keyword table (required and preferred). |
 | `gigflow propose <job>` | One model call proposes resume changes as exact old text, new text and source ids; Python checks each one. No file is edited. |
@@ -145,7 +145,8 @@ packages, one with three faults planted on purpose. Output of `gigflow eval --da
   why a human approves each one.
 - **Discovery reads open APIs and plain pages only.** Workday is read through the JSON of its own career pages
   (unofficial; page limits and a 3-second pause per host). SmartRecruiters' robots.txt currently refuses most agents,
-  so that source reports a refusal. iCIMS, LinkedIn and Indeed are not searched. Title rules are regular
+  so that source reports a refusal. Workable, Recruitee, BambooHR and Rippling are read through the public job lists
+  their own careers pages load (no key or token). iCIMS, LinkedIn and Indeed are not searched. Title rules are regular
   expressions; the fit check is the real filter.
 - **The form filler knows two boards:** Greenhouse and Ashby. Other forms, and widgets it does not know, are left to
   you.

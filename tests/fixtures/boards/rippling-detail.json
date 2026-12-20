@@ -1,0 +1,17 @@
+{
+  "uuid": "11111111-2222-4333-8444-555555555551",
+  "name": "Senior Android Engineer",
+  "description": {
+    "company": "<div><p>Acme Co makes made-up things.</p></div>",
+    "role": "<div><p>You have 3 years of experience building Android apps in Kotlin.</p></div>"
+  },
+  "workLocations": ["Remote - Canada", "Toronto, ON"],
+  "department": {"name": "Engineering", "base_department": "Engineering", "department_tree": ["Engineering"]},
+  "employmentType": {"label": "SALARIED_FT", "id": "Salaried, full-time"},
+  "createdOn": "2030-05-05T10:44:50.238000-08:00",
+  "url": "https://ats.rippling.com/acmeco/jobs/11111111-2222-4333-8444-555555555551",
+  "board": {"boardType": "RIPPLING", "slug": "acmeco", "title": "Acme Co", "companyName": "Acme Co", "isTest": false},
+  "payRangeDetails": [{"rangeStart": 140000, "rangeEnd": 170000, "currency": "CAD", "frequency": "YEAR"}],
+  "companyName": "Acme Co Inc.",
+  "unlistedFromSearch": false
+}

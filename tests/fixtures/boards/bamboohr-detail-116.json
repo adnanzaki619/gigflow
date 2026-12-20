@@ -1,0 +1,18 @@
+{
+  "meta": {},
+  "result": {
+    "jobOpening": {
+      "jobOpeningShareUrl": "https://acmeco.bamboohr.com/careers/116",
+      "jobOpeningName": "Android Developer",
+      "jobOpeningStatus": "Open",
+      "departmentLabel": "R&D",
+      "employmentStatusLabel": "Full-Time Permanent",
+      "location": {"city": "Kanata", "state": "Ontario", "postalCode": "K0K 0K0", "addressCountry": "Canada"},
+      "atsLocation": {"country": null, "countryId": null, "state": null, "city": null},
+      "description": "<p>You have 3 years of experience building Android apps in Kotlin. &amp; Compose.</p>",
+      "compensation": "CAD 100,000 - 120,000",
+      "datePosted": "2030-05-06",
+      "locationType": "0"
+    }
+  }
+}

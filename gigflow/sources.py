@@ -1,6 +1,7 @@
 """Public job sources for `gigflow discover`: the job-board APIs of Greenhouse, Ashby and Lever, JazzHR boards
 (`<name>.applytojob.com`), the SmartRecruiters posting API, Workday career sites (the JSON their own pages read;
-unofficial, so few requests and a longer pause), and careers pages that carry schema.org `JobPosting` data.
+unofficial, so few requests and a longer pause), the public job lists of Workable, Recruitee, BambooHR and Rippling
+boards, and careers pages that carry schema.org `JobPosting` data.
 
 Rules of every fetch:
 - robots.txt of the host is read first and obeyed, with its Crawl-delay (RFC 9309: a disallowed path is not fetched;
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
-from .intake import USER_AGENT, html_to_text
+from .intake import USER_AGENT, IntakeError, html_to_text
 
 REFUSAL_CODES = (401, 403, 429, 451)
 GONE_CODES = (404, 410)
@@ -135,7 +136,7 @@ class Fetcher:
 class Found:
     """One posting as a source reports it."""
 
-    source: str  # greenhouse, ashby, lever, jazzhr, smartrecruiters, workday, page, hn
+    source: str  # greenhouse, ashby, lever, jazzhr, smartrecruiters, workday, workable, recruitee, bamboohr, rippling, page, hn
     board: str
     job_id: str
     company: str
@@ -476,6 +477,154 @@ def workday(fetcher: Fetcher, url: str, company: str = "", search: Iterable[str]
     return out, complete
 
 
+# --- Workable, Recruitee, BambooHR, Rippling ------------------------------------------------
+
+def _subdomain(board: str) -> str:
+    """A board name used as a host label (`<board>.recruitee.com`): letters, digits and hyphens only."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", board or ""):
+        raise ValueError(f"not a board name: {board!r}")
+    return board.lower()
+
+
+def _joined(*parts: Any) -> str:
+    return ", ".join(dict.fromkeys(str(p).strip() for p in parts if p and str(p).strip()))
+
+
+def workable(fetcher: Fetcher, board: str, company: str = "") -> list[Found]:
+    """Every published post of a Workable account, with its text, from the account's public jobs widget
+    (`apply.workable.com/api/v1/widget/accounts/<board>?details=true`, the data its embeddable job list reads)."""
+    data = fetcher.json(f"https://apply.workable.com/api/v1/widget/accounts/{urllib.parse.quote(board)}?details=true") or {}
+    out = []
+    for job in data.get("jobs") or []:
+        if not isinstance(job, dict) or not job.get("shortcode"):
+            continue
+        places = [_joined(x.get("city"), x.get("region"), x.get("country")) for x in job.get("locations") or []
+                  if isinstance(x, dict) and not x.get("hidden")]
+        places = places or [_joined(job.get("city"), job.get("state"), job.get("country"))]
+        remote = bool(job.get("telecommuting")) or _says_remote(places)
+        if remote and not _says_remote(places):
+            places.append("Remote")
+        out.append(Found(
+            "workable", board, str(job["shortcode"]), company or str(data.get("name") or "") or board,
+            " ".join(str(job.get("title") or "").split()),
+            job.get("url") or job.get("shortlink") or f"https://apply.workable.com/{board}/j/{job['shortcode']}/",
+            tuple(x for x in places if x), remote, iso_day(job.get("published_on") or job.get("created_at")),
+            html_to_text(html.unescape(str(job.get("description") or ""))), str(job.get("employment_type") or ""),
+        ))
+    return out
+
+
+def recruitee(fetcher: Fetcher, board: str, company: str = "") -> list[Found]:
+    """Every published offer of a Recruitee careers site, with its text (`<board>.recruitee.com/api/offers/`)."""
+    data = fetcher.json(f"https://{_subdomain(board)}.recruitee.com/api/offers/") or {}
+    out = []
+    for job in data.get("offers") or []:
+        if not isinstance(job, dict) or not job.get("id") or job.get("status") not in (None, "published"):
+            continue
+        places = [_joined(x.get("city") or x.get("name"), x.get("state"), x.get("country"))
+                  for x in job.get("locations") or [] if isinstance(x, dict)]
+        places = places or [str(job.get("location") or "") or _joined(job.get("city"), job.get("state_name"), job.get("country"))]
+        remote = bool(job.get("remote")) or _says_remote(places)
+        if remote and not _says_remote(places):
+            places.append("Remote")
+        text = "\n\n".join(html_to_text(html.unescape(str(job.get(k) or ""))) for k in ("description", "requirements")).strip()
+        pay = job.get("salary") if isinstance(job.get("salary"), dict) else {}
+        if pay.get("min") or pay.get("max"):
+            band = "-".join(str(pay[k]) for k in ("min", "max") if pay.get(k))
+            text = f"Compensation: {band} {pay.get('currency') or ''} {pay.get('period') or ''}".rstrip() + f"\n\n{text}"
+        out.append(Found(
+            "recruitee", board, str(job["id"]), company or str(job.get("company_name") or "") or board,
+            " ".join(str(job.get("title") or "").split()),
+            job.get("careers_url") or f"https://{_subdomain(board)}.recruitee.com/o/{job.get('slug') or job['id']}",
+            tuple(x for x in places if x), remote, iso_day(job.get("published_at") or job.get("created_at")), text,
+            str(job.get("employment_type_code") or "").replace("_", " "), iso_day(job.get("close_at")),
+        ))
+    return out
+
+
+def bamboohr(fetcher: Fetcher, board: str, company: str = "", want: Callable[[str], bool] | None = None) -> list[Found]:
+    """The openings of a BambooHR careers site (`<board>.bamboohr.com/careers/list`, the list its own careers page
+    reads: title and place only). The text of a post is read only when `want(title)` is true, from the post's detail
+    JSON (`/careers/<id>/detail`, read as `formsites.read_bamboohr` reads it); a post whose detail answers 404 or 410,
+    or says it is no longer open, is reported as closed."""
+    from .formsites import read_bamboohr
+
+    host = f"{_subdomain(board)}.bamboohr.com"
+    data = fetcher.json(f"https://{host}/careers/list") or {}
+    out = []
+    for job in data.get("result") or []:
+        if not isinstance(job, dict) or not job.get("id"):
+            continue
+        loc = job.get("location") if isinstance(job.get("location"), dict) else {}
+        ats = job.get("atsLocation") if isinstance(job.get("atsLocation"), dict) else {}
+        place = _joined(loc.get("city") or ats.get("city"), loc.get("state") or ats.get("state") or ats.get("province"),
+                        loc.get("addressCountry") or ats.get("country"))
+        remote = bool(job.get("isRemote")) or str(job.get("locationType")) == "1"
+        places = [place] + (["Remote"] if remote else [])
+        link = f"https://{host}/careers/{job['id']}"
+        found = Found("bamboohr", board, str(job["id"]), company or board, " ".join(str(job.get("jobOpeningName") or "").split()),
+                      link, tuple(x for x in places if x), remote or _says_remote(places), "", "",
+                      str(job.get("employmentStatusLabel") or ""))
+        if want is None or want(found.title):
+            try:
+                detail = fetcher.json(f"https://{host}/careers/{job['id']}/detail") or {}
+                opening = (detail.get("result") or {}).get("jobOpening") or {}
+                posting = read_bamboohr(link, lambda url: (url, json.dumps(detail)))
+                found.text = posting.text
+                found.locations = tuple(x for x in [posting.location] if x) or found.locations
+                found.remote = found.remote or _says_remote(found.locations)
+                found.posted = iso_day(opening.get("datePosted"))
+                status = str(opening.get("jobOpeningStatus") or "")
+                if status and status.lower() != "open":
+                    found.closed = f"BambooHR: the opening is {status.lower()}"
+            except Gone:
+                found.closed = "BambooHR job page: 404"
+            except IntakeError:  # an unreadable detail answer keeps the post with the list's data
+                pass
+        out.append(found)
+    return out
+
+
+RIPPLING_API = "https://api.rippling.com/platform/api/ats/v1/board/{board}/jobs"
+
+
+def rippling(fetcher: Fetcher, board: str, company: str = "", want: Callable[[str], bool] | None = None) -> list[Found]:
+    """The openings of a Rippling job board (`ats.rippling.com/<board>/jobs`), from the public board API its page
+    reads (no key or token). The list gives title and place; the text, date and company name of a post are read
+    only when `want(title)` is true. A post whose detail answers 404 or 410 is reported as closed."""
+    base = RIPPLING_API.format(board=urllib.parse.quote(board))
+    data = fetcher.json(base)
+    items = data if isinstance(data, list) else (data or {}).get("items") or (data or {}).get("jobs") or []
+    out = []
+    for job in items:
+        if not isinstance(job, dict) or not job.get("uuid"):
+            continue
+        where = job.get("workLocation") if isinstance(job.get("workLocation"), dict) else {}
+        place = str(where.get("label") or where.get("id") or "")
+        found = Found("rippling", board, str(job["uuid"]), company or board, " ".join(str(job.get("name") or "").split()),
+                      job.get("url") or f"https://ats.rippling.com/{board}/jobs/{job['uuid']}",
+                      (place,) if place else (), _says_remote([place]))
+        if want is None or want(found.title):
+            try:
+                detail = fetcher.json(f"{base}/{urllib.parse.quote(str(job['uuid']))}") or {}
+                text = detail.get("description") if isinstance(detail.get("description"), dict) else {}
+                found.text = "\n\n".join(html_to_text(html.unescape(str(text.get(k) or ""))) for k in ("role", "company")).strip()
+                pay = [p for p in detail.get("payRangeDetails") or [] if isinstance(p, dict)]
+                if pay:
+                    band = "; ".join(_joined(p.get("rangeStart"), p.get("rangeEnd"), p.get("currency"), p.get("frequency")) for p in pay)
+                    found.text = f"Compensation: {band}\n\n{found.text}"
+                found.locations = tuple(str(x) for x in detail.get("workLocations") or [] if x) or found.locations
+                found.remote = _says_remote(found.locations)
+                found.posted = iso_day(detail.get("createdOn"))
+                found.employment = str((detail.get("employmentType") or {}).get("id") or "") \
+                    if isinstance(detail.get("employmentType"), dict) else ""
+                found.company = company or str(detail.get("companyName") or "") or found.company
+            except Gone:
+                found.closed = "Rippling job API: 404"
+        out.append(found)
+    return out
+
+
 def _says_remote(locations: Iterable[str]) -> bool:
     return any(re.search(r"\bremote\b|\banywhere\b", x or "", re.I) for x in locations)
 
@@ -493,6 +642,10 @@ class Target:
     smartrecruiters: str = ""  # company identifier of the SmartRecruiters career site
     workday: str = ""  # career-site link, https://<tenant>.wdN.myworkdayjobs.com/<site>
     workday_search: tuple[str, ...] = ()  # search terms for a large Workday site ("" = the whole site, up to the limit)
+    workable: str = ""  # account name of apply.workable.com/<name>
+    recruitee: str = ""  # <name> of <name>.recruitee.com
+    bamboohr: str = ""  # <name> of <name>.bamboohr.com
+    rippling: str = ""  # board name of ats.rippling.com/<name>/jobs
     pages: tuple[str, ...] = ()
     growth: str = ""  # a startup / growth mark from a public source (e.g. "YC W24", "Series B 2026"), shown in the list
     sponsors: bool = False  # abroad: a post that says nothing about a visa is kept (the employer is known to sponsor)
@@ -514,7 +667,8 @@ class BoardResult:
 
 def read_target(fetcher: Fetcher, target: Target, want: Callable[[str], bool] | None = None) -> list[BoardResult]:
     """Every board of one company. An error on one board does not stop the others. `want(title)` says whether the
-    page of a post is worth a request, for boards whose list carries no text (JazzHR, SmartRecruiters, Workday)."""
+    page of a post is worth a request, for boards whose list carries no text (JazzHR, SmartRecruiters, Workday,
+    BambooHR, Rippling)."""
     jobs: list[tuple[str, str, Callable[[], Any]]] = []
     if target.greenhouse:
         jobs.append(("greenhouse", target.greenhouse, lambda: greenhouse(fetcher, target.greenhouse, target.name)))
@@ -535,6 +689,14 @@ def read_target(fetcher: Fetcher, target: Target, want: Callable[[str], bool] | 
         except ValueError:
             pass
         jobs.append(("workday", board, lambda: workday(fetcher, target.workday, target.name, target.workday_search, want)))
+    if target.workable:
+        jobs.append(("workable", target.workable, lambda: workable(fetcher, target.workable, target.name)))
+    if target.recruitee:
+        jobs.append(("recruitee", target.recruitee, lambda: recruitee(fetcher, target.recruitee, target.name)))
+    if target.bamboohr:
+        jobs.append(("bamboohr", target.bamboohr, lambda: bamboohr(fetcher, target.bamboohr, target.name, want)))
+    if target.rippling:
+        jobs.append(("rippling", target.rippling, lambda: rippling(fetcher, target.rippling, target.name, want)))
     for url in target.pages:
         jobs.append(("page", urllib.parse.urlsplit(url).netloc, lambda url=url: page(fetcher, url, target.name)))
     results = []

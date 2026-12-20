@@ -1,0 +1,13 @@
+[
+  {"uuid": "11111111-2222-4333-8444-555555555551", "name": "Senior Android Engineer",
+   "department": {"id": "Engineering", "label": "Engineering"},
+   "url": "https://ats.rippling.com/acmeco/jobs/11111111-2222-4333-8444-555555555551",
+   "workLocation": {"label": "Remote - Canada", "id": "Remote - Canada"}},
+  {"uuid": "11111111-2222-4333-8444-555555555552", "name": "Customer Success Manager",
+   "department": {"id": "Customer Success", "label": "Customer Success"},
+   "url": "https://ats.rippling.com/acmeco/jobs/11111111-2222-4333-8444-555555555552",
+   "workLocation": {"label": "London, United Kingdom", "id": "London, United Kingdom"}},
+  {"uuid": "11111111-2222-4333-8444-555555555553", "name": "AI Engineer",
+   "department": {"id": "Engineering", "label": "Engineering"}, "url": "",
+   "workLocation": {"label": "Toronto, ON", "id": "Toronto, ON"}}
+]

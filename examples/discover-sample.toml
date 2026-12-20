@@ -47,6 +47,22 @@ workday = "https://demobank.wd3.myworkdayjobs.com/DemoBankCareers"   # the caree
 workday_search = ["android", "ai engineer"]   # optional: one search per term for a large site (then the read is not complete)
 
 [[company]]
+name = "Sample Studio"
+workable = "samplestudio"        # account name of apply.workable.com/<name> (its public jobs widget)
+
+[[company]]
+name = "Example Mobility"
+recruitee = "examplemobility"    # <name>.recruitee.com (the careers site's offers list)
+
+[[company]]
+name = "Demo Health"
+bamboohr = "demohealth"          # <name>.bamboohr.com/careers
+
+[[company]]
+name = "Sample Payroll Tools"
+rippling = "samplepayroll"       # board name of ats.rippling.com/<name>/jobs
+
+[[company]]
 name = "Placeholder Inc"
 pages = ["https://careers.placeholder.example/jobs"]   # a careers page with schema.org JobPosting data
 

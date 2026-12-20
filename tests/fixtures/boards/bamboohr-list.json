@@ -1,0 +1,14 @@
+{
+  "meta": {"totalCount": 3},
+  "result": [
+    {"id": "116", "jobOpeningName": "Android Developer ", "departmentId": "18824", "departmentLabel": "R&D",
+     "employmentStatusLabel": "Full-Time Permanent", "employmentType": null, "location": {"city": "Kanata", "state": "Ontario"},
+     "atsLocation": {"country": null, "state": null, "province": null, "city": null}, "isRemote": null, "locationType": "0"},
+    {"id": "117", "jobOpeningName": "Sales Lead", "departmentId": "18825", "departmentLabel": "Sales",
+     "employmentStatusLabel": "Full-Time Permanent", "employmentType": null, "location": {"city": null, "state": null},
+     "atsLocation": {"country": "Canada", "state": null, "province": "Ontario", "city": "Ottawa"}, "isRemote": true, "locationType": "1"},
+    {"id": "118", "jobOpeningName": "AI Engineer", "departmentId": "18824", "departmentLabel": "R&D",
+     "employmentStatusLabel": "Contract", "employmentType": null, "location": {"city": "Kanata", "state": "Ontario"},
+     "atsLocation": {}, "isRemote": null, "locationType": "0"}
+  ]
+}

@@ -4,6 +4,13 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Discovery: four more boards. New keys in the discovery file: `workable` (the account's public jobs widget,
+  `apply.workable.com/api/v1/widget/accounts/<name>`, every post with its text), `recruitee` (the offers list of
+  `<name>.recruitee.com`, with text, pay range and closing day), `bamboohr` (the openings list of
+  `<name>.bamboohr.com/careers`; the detail JSON of a post is read only for a title worth reading, and an opening that
+  is no longer open or whose detail is gone is closed) and `rippling` (the public board API of
+  `ats.rippling.com/<name>/jobs`, no token; the detail is read the same way). All four list every open post, so a lead
+  missing from a board read in full is closed. robots.txt and refusals are obeyed as for every other source.
 - Discovery: more sources and a liveness check. New board keys in the discovery file: `jazzhr` (the plain listing
   page of `<name>.applytojob.com` and the JSON-LD of each post page), `smartrecruiters` (the public posting API;
   its robots.txt is obeyed like any other) and `workday` (a career-site link; the career site's own JSON, with
