@@ -123,7 +123,7 @@ confirm also shows under Needs you.
 
 ## Testing
 
-- **712 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
+- **713 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
   test runs only where Chrome and Playwright are installed.
 - **CI** (GitHub Actions, Windows, Python 3.12 and 3.13): the tests, then the public eval suites, which fail the
   build when a threshold in `examples/eval-sample/eval.json` is missed.
