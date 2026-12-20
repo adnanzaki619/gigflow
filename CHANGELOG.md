@@ -24,6 +24,11 @@ One entry per finished milestone, newest first.
   "Back to queue" replace raw JSON and plain text; an empty queue says how to start. Status and type tokens for
   both themes (the Review 2 table now follows dark mode), 44 px tap targets, focus outlines, a labelled token
   field, copy buttons for commands to run on your computer.
+  Then, from a design pass: a System / Light / Dark switch in the header (a blocking `theme-init.js` applies the
+  choice before the page is drawn), six text roles that differ by colour step, case or surface and not by size
+  alone, gray surfaces and status tones defined once for both themes with `light-dark()` (WCAG AA checked), and one
+  component per job: a callout for every message, key-value rows, BEFORE / AFTER change blocks, one tone tag for
+  every status, one source-tag style.
 - Fill: Workday applications (`gigflow/workdayfill.py`). `gigflow fill` opens the job's `/apply/applyManually`
   page directly (no Apply button is clicked) and goes step by step: a sign-in or account page (a password field, a
   "Sign In" or "Create Account" heading, a verification code) stops it before anything is typed, it never creates an
