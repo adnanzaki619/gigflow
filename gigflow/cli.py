@@ -239,7 +239,7 @@ def cmd_answers(a: argparse.Namespace) -> int:
     count = lambda src: sum(1 for r in rows if r.source == src and not r.needs)
     needs = [r for r in rows if r.needs]
     print(f"{a.job_id}: {len(rows)} fields ({result.form.board or 'form not read'}); standing {count('standing')}, "
-          f"bank {count('bank')}, draft {count('draft')}, need an answer {len(needs)}; {result.model_calls} model calls")
+          f"rule table {count('rules')}, bank {count('bank')}, draft {count('draft')}, need an answer {len(needs)}; {result.model_calls} model calls")
     for r in rows:
         for flag in r.flags:
             print(f"CHECK {r.field.index}. {r.field.label[:50]}: {flag}")

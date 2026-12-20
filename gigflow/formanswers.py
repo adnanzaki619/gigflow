@@ -975,6 +975,13 @@ def resolve(
         if st is not None:
             rows.append(Row(f, st.answer, "standing", st.ids, st.needs, st.flags, st.note))
             continue
+        from . import fieldmap  # here: fieldmap imports this module
+
+        ruled = fieldmap.match(fieldmap.Attrs(label=f.label), f, profile, now)
+        if ruled is not None:  # the rule table: synonyms of the common fields ("Given name", "Zip", "Pronouns")
+            st = ruled[1]
+            rows.append(Row(f, st.answer, "rules", st.ids, st.needs, st.flags, st.note))
+            continue
         match, score = bank_match(conn, f) if use_bank else (None, 0.0)
         fits = not f.limit or len(match["answer"]) <= f.limit if match is not None else True
         if match is not None and score >= SAME_QUESTION and _usable_bank_answer(f, match["answer"]) and fits:
@@ -1013,16 +1020,34 @@ def _group(r: Row) -> str:
     return "standard"
 
 
+def path_counts(rows: list[Row] | tuple[Row, ...]) -> dict[str, int]:
+    """How many fields each path answered: standing (label rules), rules (the rule table), bank, draft (the model);
+    `needs` and `empty` for the rest."""
+    out = {"standing": 0, "rules": 0, "bank": 0, "draft": 0, "needs": 0, "empty": 0}
+    for r in rows:
+        key = "needs" if r.needs else (r.source if r.source in out and (r.answer or r.source == "draft") else "empty")
+        out[key] += 1
+    return out
+
+
+def paths_line(rows: list[Row] | tuple[Row, ...]) -> str:
+    c = path_counts(rows)
+    return (f"Answered without the model: {c['standing'] + c['rules'] + c['bank']} (standing answers {c['standing']}, "
+            f"rule table {c['rules']}, answer bank {c['bank']}); drafted by the model: {c['draft']}; "
+            f"needs you: {c['needs']}; left empty: {c['empty']}.")
+
+
 def render_section(form: Form, rows: list[Row], when: datetime, calls: int, use_bank: bool) -> str:
     lines = ["## Form answers (drafts)", "",
              f"{when:%Y-%m-%d %H:%M}, `gigflow answers`. Not approved: nothing is entered or sent. "
              f"Form: {form.board or 'unknown'}" + (f", {form.page}" if form.page else "") + ".",
-             f"{len(rows)} fields; {calls} model call{'' if calls == 1 else 's'}" + ("; answer bank not used." if not use_bank else ".")]
+             f"{len(rows)} fields; {calls} model call{'' if calls == 1 else 's'}" + ("; answer bank not used." if not use_bank else "."),
+             paths_line(rows)]
     if form.todo:
         lines += ["", f"TODO: the form of this board is not read by the tool: {form.todo}", "Look at the form by hand and list its fields in `form.json`, then run again."]
 
     def source(r: Row) -> str:
-        tag = {"standing": "standing", "bank": "bank", "draft": "draft"}.get(r.source, "none")
+        tag = {"standing": "standing", "rules": "rule table", "bank": "bank", "draft": "draft"}.get(r.source, "none")
         return tag + (f" ({', '.join(r.ids)})" if r.ids else "")
 
     def req(r: Row) -> str:
@@ -1144,7 +1169,7 @@ def run_answers(
         proposal = approved_proposal(folder)
         sources["PROPOSAL"] = Source(proposal)
         sources.update({k: Source(v) for k, v in bank_texts.items()})
-        decided = [r for r in rows if r.source in ("standing", "bank")]
+        decided = [r for r in rows if r.source in ("standing", "rules", "bank")]
         retrieved, unseen = None, None
         if retriever:
             retrieved, unseen = _retrieve(retriever, posting, [f.label for f, _ in todo], use_bank)

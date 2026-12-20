@@ -4,6 +4,18 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Forms: a rule table for common fields (`gigflow/fieldmap.py`), no model call. It recognizes first, last and full
+  name, email, phone, LinkedIn, GitHub, website, street address, city, province or state, country, postal code, work
+  authorization, sponsorship, "how did you hear" and pronouns by the `autocomplete` token, then `name`, `id`,
+  `data-automation-id`, `aria-label`, the label and the placeholder, and answers from the profile (questions whose
+  answer depends on their wording go through the standing-answer rules; a missing profile value gives no answer).
+  The filler's page scan now carries those attributes; a field without an approved answer is answered by the label
+  rules or the table, and Review 2 (`paths` in review2.json, the log and the event) counts the fields filled by
+  approved answers, standing answers and the rule table. `gigflow answers` uses the table after the standing answers
+  and before the bank and the model, marks such rows `rules`, and says how many fields were answered without the
+  model and how many the model drafted. MCP output withholds `rules` answers like standing ones. New
+  `gigflow/formscan.py` reads the fields of a saved form page without a browser (used by the tests on recorded,
+  made-up forms).
 - Discovery: pay range from the post text (`gigflow/pay.py`), replacing the narrower reader in `filters.py`. Reads
   currency (CAD, USD, GBP, EUR; a bare `$` takes the region's dollar), low, high and period (year or hour) from forms
   such as "$120,000 - $145,000", "CAD 120K-145K", "$120-145k", "120 000 $ à 145 000 $", "£50,000 - £60,000",

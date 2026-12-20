@@ -222,7 +222,7 @@ class Store:
                 continue
             row = {k: a.get(k) for k in ("n", "field", "kind", "required", "answer", "source", "source_ids",
                                           "flags", "needs_person", "note") if k in a}
-            if a.get("source") == "standing" and not self.redactor.include_personal:
+            if a.get("source") in ("standing", "rules") and not self.redactor.include_personal:  # profile values
                 row["answer"] = WITHHELD
             answers.append(row)
         out["answers"] = answers

@@ -106,11 +106,11 @@ installed Chrome.
 | `gigflow intake <url>` | Saves the posting, a job folder and a database row. No model call. |
 | `gigflow fit <job>` | One model call: eligibility, best resume variant, fit, keyword table (required and preferred). |
 | `gigflow propose <job>` | One model call proposes resume changes as exact old text, new text and source ids; Python checks each one. No file is edited. |
-| `gigflow answers <job>` | Fills form fields from standing answers, then from the bank of approved answers, then drafts the rest with citations. Salary, references and consent go to a "needs you" list. Per-field length limits are enforced. |
+| `gigflow answers <job>` | Fills form fields from standing answers, then from a rule table of common fields (name, email, phone, links, address, place, work authorization, sponsorship, "how did you hear", pronouns), then from the bank of approved answers, and only then drafts the rest with the model, with citations. Reports how many fields each path answered. Salary, references and consent go to a "needs you" list. Per-field length limits are enforced. |
 | `gigflow prepare <job>` | Fit, proposals, answers and a preview build in one review package. |
 | `gigflow serve` | Phone-friendly dashboard: the queue, keyword coverage, each change with its sources, the drafted answers, approve / edit / skip. Binds to this PC only; opening it to the home network requires a token. |
 | `gigflow approve <job>` | Applies only the approved changes and builds the final PDF. |
-| `gigflow fill <job>` | After you approve the final page: fills the Greenhouse or Ashby form in your Chrome and stops before Submit. A second review card shows what was filled and what is left to you. |
+| `gigflow fill <job>` | After you approve the final page: fills the Greenhouse or Ashby form in your Chrome and stops before Submit. A field the approved answers do not cover is matched without a model by its label, `autocomplete`, `name`, `id`, automation id, `aria-label` or placeholder. A second review card shows what was filled (and by which path) and what is left to you. |
 | `gigflow eval` | Grounding, retrieval and verdict suites on the public sample set or a private labelled set. |
 | `gigflow mcp` | Read-only MCP server on stdio. |
 | `gigflow guard` | The privacy check the git hooks run. |

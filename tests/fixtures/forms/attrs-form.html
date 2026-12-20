@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply: Android Developer at Fernhill Robotics</title></head>
+<body>
+<!-- A made-up form (Fernhill Robotics is invented) whose labels are poor on purpose: the fields carry the
+     attributes that real forms use (autocomplete, name, id, aria-label, placeholder). Every value is invented. -->
+<h1>Android Developer</h1>
+<form id="apply">
+  <input id="f1" autocomplete="given-name" required>
+  <label for="f2">Surname *</label><input id="f2" name="candidate[lastName]" required>
+  <label for="applicant_email">E-mail address</label><input id="applicant_email" type="email" required>
+  <input name="mobile" type="tel" placeholder="Mobile number">
+  <input id="f5" aria-label="LinkedIn profile URL">
+  <label for="gh">GitHub</label><input id="gh" name="urls[GitHub]">
+  <label for="personal_site">Your site</label><input id="personal_site" name="personalWebsite">
+  <label for="a1">Address line 1</label><input id="a1" autocomplete="address-line1">
+  <label for="a2">Address line 2</label><input id="a2" autocomplete="address-line2">
+  <label for="c1">Town / City</label><input id="c1" name="city">
+  <label for="pr">Province</label>
+  <select id="pr" name="province"><option value="">Select</option><option>Ontario</option><option>Quebec</option></select>
+  <label for="co">Where you live</label>
+  <select id="co" autocomplete="country-name"><option value="">Select</option><option>Canada</option><option>United States</option></select>
+  <label for="z">Postal code</label><input id="z" name="zip">
+  <label for="pn">Pronouns</label>
+  <select id="pn" name="pronouns"><option value="">Select</option><option>He/him</option><option>She/her</option><option>They/them</option></select>
+  <fieldset><legend>Are you legally authorized to work in Canada? *</legend>
+    <label><input type="radio" name="work_auth" value="y" required> Yes</label>
+    <label><input type="radio" name="work_auth" value="n"> No</label></fieldset>
+  <fieldset><legend>Will you now or in the future require sponsorship to work in Canada? *</legend>
+    <label><input type="radio" name="visa" value="y" required> Yes</label>
+    <label><input type="radio" name="visa" value="n"> No</label></fieldset>
+  <label for="src">How did you hear about us? *</label>
+  <select id="src" name="source" required><option value="">Select</option><option>LinkedIn</option><option>Job board</option></select>
+  <label for="q_101">Why Fernhill? Include a link to your portfolio if you have one.</label>
+  <textarea id="q_101" name="question_101"></textarea>
+  <label for="pfn">Preferred first name</label><input id="pfn" name="preferred_first_name">
+  <label for="ext">Extension</label><input id="ext" name="phone_ext">
+  <input type="hidden" name="token" value="x">
+  <button type="submit">Submit application</button>
+</form>
+</body>
+</html>

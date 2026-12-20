@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from . import fieldmap
 from . import formanswers as fa
 from .db import add_event
 
@@ -118,7 +119,7 @@ def plan_dry_run(form: fa.Form, conn: sqlite3.Connection, profile: dict[str, Any
             stop, value = "file picker: he attaches the file himself", (pdf if re.search(r"(?i)resume|cv", f.label) else "")
         elif r.needs:
             stop = f"needs him: {r.needs}"
-        elif r.source not in ("standing", "bank"):
+        elif r.source not in ("standing", "rules", "bank"):
             stop = "no approved answer (dry run: drafts are not approved)" if f.required else ""
             value = ""
         out[_key(f.label)] = Planned(f.label, f.kind, value, r.source, f.limit, stop)
@@ -161,6 +162,9 @@ SCAN_JS = r"""
     }
     return '';
   };
+  const attrsOf = el => ({name: el.getAttribute('name') || '', id: el.id || '', autocomplete: el.getAttribute('autocomplete') || '',
+    aria: el.getAttribute('aria-label') || '', placeholder: el.getAttribute('placeholder') || '',
+    automation: el.getAttribute('data-automation-id') || el.getAttribute('data-testid') || el.getAttribute('data-qa') || ''});
   const required = (el, label) => !!(el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label));
   const out = [];
   const groups = {};
@@ -178,7 +182,7 @@ SCAN_JS = r"""
         const legend = fs ? txt(fs.querySelector('legend')) : '';
         const glabel = legend || groupLabel(el);
         groups[g] = {key: '', label: glabel, tag: 'group', type, required: /\*\s*$/.test(glabel),
-                     options: [], value: '', maxlength: 0};
+                     options: [], value: '', maxlength: 0, ...attrsOf(el)};
         out.push(groups[g]);
       }
       const opt = labelOf(el);
@@ -205,7 +209,7 @@ SCAN_JS = r"""
     if (type === 'checkbox') value = el.checked ? 'checked' : '';
     out.push({key: key(el), label, tag: el.tagName.toLowerCase(), type: role === 'combobox' ? 'combobox' : type,
               required: required(el, label), options, value, maxlength: el.maxLength > 0 ? el.maxLength : 0,
-              accept: el.getAttribute('accept') || ''});
+              accept: el.getAttribute('accept') || '', ...attrsOf(el)});
   }
   // Yes / No buttons (Ashby): a container with exactly the buttons Yes and No.
   for (const box of document.querySelectorAll('div, fieldset')) {
@@ -351,6 +355,22 @@ class Review2:
     submit: str = ""
     screenshots: list[str] = field(default_factory=list)
     submitted: bool = False
+    paths: dict[str, int] = field(default_factory=dict)  # fields filled per path: approved, standing, rules, bank
+
+    def count_paths(self) -> dict[str, int]:
+        self.paths = {}
+        for f in self.fields:
+            if f.status == "filled":
+                self.paths[f.source or "none"] = self.paths.get(f.source or "none", 0) + 1
+        return self.paths
+
+    def paths_text(self) -> str:
+        names = {"approved": "approved answers", "standing": "standing answers (label rules)",
+                 "rules": "the rule table (attributes)", "bank": "the answer bank"}
+        filled = sum(self.paths.values())
+        parts = [f"{n} by {names.get(k, k)}" for k, n in sorted(self.paths.items(), key=lambda x: -x[1])]
+        return f"{filled} filled" + (f" ({', '.join(parts)})" if parts else "") + \
+            f"; {sum(1 for f in self.fields if f.status != 'filled')} not filled"
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -423,13 +443,12 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
         res = FieldResult(label or "(no label)", kind, bool(q.get("required")), "", ref=ref)
         review.fields.append(res)
         p = _match(label, plan)
-        if p is None:  # a question the saved form did not list: a standing answer of the profile, if any
-            st = fa.standing_answer(fa.Field(0, label, q.get("type", ""), kind, res.required, tuple(options)), profile, now) \
-                if label else None
+        if p is None:  # a question the saved form did not list: the profile answers it by rules, if it can
+            st, source = profile_answer(q, label, kind, res.required, options, profile, now)
             if st is not None and kind == "file":
-                p = Planned(label, kind, "", "standing", stop="file picker: he attaches the file himself")
+                p = Planned(label, kind, "", source, stop="file picker: he attaches the file himself")
             elif st is not None:
-                p = Planned(label, kind, st.answer, "standing", stop=f"needs him: {st.needs}" if st.needs else "")
+                p = Planned(label, kind, st.answer, source, stop=f"needs him: {st.needs}" if st.needs else "")
         if kind == "file":
             res.status, res.why = "stopped", "file picker: he attaches the file himself"
             res.expected = (p.value if p else "") or (review.pdf if re.search(r"(?i)resume|\bcv\b", label) else "")
@@ -488,7 +507,29 @@ def fill_form(page: Page, plan: dict[str, Planned], profile: dict[str, Any], now
                                            or res.chosen and _same(res.chosen, res.actual, res.kind)
                                            or res.chosen and res.actual and " ".join(res.actual.split()) in " ".join(res.chosen.split())):
             res.status, res.why = "mismatch", f"the page shows '{res.actual[:80]}'"
+    review.count_paths()
     return review
+
+
+def profile_answer(q: dict[str, Any], label: str, kind: str, required: bool, options: list[str], profile: dict[str, Any],
+                   now: datetime) -> tuple[fa.Standing | None, str]:
+    """(answer, path) for a field without an approved answer, no model: the standing answers read the label, the rule
+    table reads the attributes (autocomplete, name, id, automation id, aria-label, placeholder). An autocomplete token
+    is the most precise, so it goes first; otherwise the label rules first and the attributes after."""
+    f = fa.Field(0, label, q.get("type", ""), kind, required, tuple(options))
+    found = fieldmap.classify(fieldmap.Attrs.of({**q, "label": label}), kind) if kind != "file" else None
+    if found and found[1] == "autocomplete":
+        st = fieldmap.answer(found[0], found[1], f, profile, now)
+        if st is not None:
+            return st, "rules"
+    st = fa.standing_answer(f, profile, now) if label else None
+    if st is not None:
+        return st, "standing"
+    if found:
+        st = fieldmap.answer(found[0], found[1], f, profile, now)
+        if st is not None:
+            return st, "rules"
+    return None, ""
 
 
 def _same(expected: str, actual: str, kind: str) -> bool:
@@ -626,9 +667,10 @@ def run_fill(conn: sqlite3.Connection, data_dir: Path, folder: Path, app_id: str
         known = conn.execute("SELECT 1 FROM applications WHERE id = ?", (app_id,)).fetchone()
         with conn:
             if known:
-                add_event(conn, app_id, "review2", f"{'dry run; ' if dry_run else ''}{sum(f.status == 'filled' for f in review.fields)} "
-                                                   f"filled, {len(review.stops)} stops")
+                add_event(conn, app_id, "review2", f"{'dry run; ' if dry_run else ''}{review.paths_text()}, "
+                                                   f"{len(review.stops)} stops")
         log(f"Review 2 ready: {path}")
+        log(f"Fields: {review.paths_text()}. No model call while filling.")
         for s in review.stops:
             log(f"STOP ({s['kind']}): {s['label']}: {s['why']}")
         log(f"The final Submit ('{review.submit}') is his click. The filler never clicks it.")
