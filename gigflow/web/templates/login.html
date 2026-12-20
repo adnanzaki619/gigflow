@@ -4,9 +4,10 @@
 <section class="panel">
   <h1>Access token</h1>
   <p class="muted">This dashboard is private. Paste the access token that the console showed when the server started.</p>
-  {% if error %}<p class="flash error">That token was not accepted.</p>{% endif %}
+  {% if error %}<p class="flash error" role="alert">That token was not accepted.</p>{% endif %}
   <form method="post" action="/login" class="stack">
-    <input type="password" name="token" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+    <label for="token" class="field-label">Access token</label>
+    <input id="token" type="password" name="token" autocomplete="off" autocapitalize="off" spellcheck="false" required>
     <button class="btn primary" type="submit">Open</button>
   </form>
 </section>

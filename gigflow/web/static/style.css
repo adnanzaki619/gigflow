@@ -189,3 +189,4 @@ tr.st-stopped td { background: var(--attention-bg); }
 .past > .panel:first-of-type { margin-top: 8px; }
 form.inline { display: inline; }
 .flash form.inline .link { color: inherit; text-decoration: underline; font-weight: 600; }
+.field-label { font-weight: 600; font-size: var(--fs-3); }

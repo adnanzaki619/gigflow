@@ -981,3 +981,15 @@ def test_a_crash_gets_an_html_page_without_details(world, monkeypatch, caplog):
     assert r.status_code == 500 and r.headers["content-type"].startswith("text/html")
     assert "Something went wrong" in r.text and "Back to queue" in r.text and "secret" not in r.text
     assert "secret" not in caplog.text and "RuntimeError" in caplog.text
+
+
+def test_pages_meet_the_phone_and_accessibility_basics(world):
+    client, _ = make_client(world, token=TOKEN)
+    login = client.get("/login").text
+    assert '<label for="token"' in login and 'id="token"' in login
+    css = (Path(__file__).resolve().parent.parent / "gigflow" / "web" / "static" / "style.css").read_text(encoding="utf-8")
+    for rule in (".chip {", ".link {", ".text-link {", ".back {", "details > summary {"):
+        block = css[css.index(rule):css.index("}", css.index(rule))]
+        assert "min-height: 44px" in block, rule
+    assert ".job:focus-visible" in css and ".chip:focus-visible" in css
+
