@@ -19,12 +19,13 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import db, fill, records, review
 from ..build import Runner
 from ..fit import FitError
-from . import auth, data, icons
+from . import auth, data, icons, view
 
 log = logging.getLogger("gigflow.web")
 HERE = Path(__file__).resolve().parent
@@ -65,6 +66,10 @@ class Dashboard:
 def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> FastAPI:
     app = FastAPI(title="gigflow", docs_url=None, redoc_url=None, openapi_url=None)
     templates = Jinja2Templates(directory=str(HERE / "templates"))
+    templates.env.filters.update(source_pills=view.source_pills, source_label=view.source_label)
+    templates.env.globals.update(build_summary=view.build_summary, rejected_text=view.rejected_text,
+                                 stage_label=view.stage_label, keyword_summary=view.keyword_summary,
+                                 fit_tones=view.FIT_TONES)
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
     # --- guards: token, same-origin posts, headers, errors without data in the log ---------------
@@ -97,7 +102,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
             response = await call_next(request)
         except Exception as e:  # noqa: BLE001 - logged by class only: a traceback could name a job
             log.error("request failed: %s", type(e).__name__)
-            response = _plain(500, "Something went wrong. The details stay out of the log on purpose.")
+            response = error_page(request, 500)
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
         return response
@@ -118,6 +123,27 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         response.headers.update(NO_STORE)
         return response
 
+    ERRORS = {
+        404: ("Not found", "There is no page at this address."),
+        500: ("Something went wrong", "The page could not be shown. The details stay out of the log on purpose; "
+                                      "look at the console where `gigflow serve` runs, or try again."),
+    }
+
+    def error_page(request: Request, status: int, text: str = "") -> Response:
+        """An HTML page with the way back to the queue (a plain text answer if even that fails)."""
+        title, default = ERRORS.get(status, ("Not possible", "This request cannot be done."))
+        try:
+            return page(request, "error.html", {"status": status, "heading": title, "text": text or default}, status)
+        except Exception:  # noqa: BLE001 - the last way out must not fail
+            return _plain(status, f"{title}. {text or default}")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        if exc.status_code in (401, 403):
+            return _plain(exc.status_code, str(exc.detail))
+        own = exc.status_code == 404 and isinstance(exc.detail, str) and exc.detail != "Not Found"
+        return error_page(request, exc.status_code, exc.detail if own else "")
+
     def flash(app_id: str, kind: str, text: str, lines: list[str] | None = None) -> None:
         dash.flashes[app_id] = {"kind": kind, "text": text, "lines": lines or []}
 
@@ -126,7 +152,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
 
     def need_job(app_id: str) -> None:
         if not data.valid_id(app_id) or not (dash.jobs_dir / app_id).is_dir():
-            raise HTTPException(404, "No such job.")
+            raise HTTPException(404, "This job is not in your queue. The link may be old, or the job folder was removed.")
 
     # --- app files ------------------------------------------------------------------------------
 
@@ -188,7 +214,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
             try:
                 card_data = data.load_card(conn, dash.jobs_dir, app_id, data_dir=dash.data_dir)
             except data.DataError as e:
-                raise HTTPException(404, str(e)) from None
+                raise HTTPException(404, f"This job cannot be shown: {str(e)[:1].lower()}{str(e)[1:]}") from None
         finally:
             conn.close()
         return page(request, "card.html", {"c": card_data, "app_id": app_id, "flash": dash.flashes.pop(app_id, None)})
@@ -198,7 +224,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         need_job(app_id)
         found = data.job_file(dash.jobs_dir, app_id, kind)
         if not found:
-            raise HTTPException(404, "No such file.")
+            raise HTTPException(404, "That file is not in the job folder (yet).")
         path, media = found
         return FileResponse(path, media_type=media, headers={"Cache-Control": "private, no-cache"})
 
@@ -207,7 +233,7 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         need_job(app_id)
         path = fill.review_dir(dash.data_dir, app_id) / f"page-{n}.png"
         if n < 1 or not path.is_file():
-            raise HTTPException(404, "No such screenshot.")
+            raise HTTPException(404, "That screenshot of the filled form is not there.")
         return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-cache"})
 
     # --- actions -------------------------------------------------------------------------------------
@@ -252,14 +278,14 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
                     return redirect(app_id)
                 b = result.build
                 if not result.ready:
-                    flash(app_id, "error", "The final PDF is NOT READY, so nothing was approved. The resume text is "
-                          "back as before.", [*getattr(b, "problems", []), getattr(b, "explanation", "")])
+                    flash(app_id, "error", "Not approved: the final PDF does not fit, so the resume text is back as "
+                          "before.", [*getattr(b, "problems", []), getattr(b, "explanation", "")])
                 else:
-                    flash(app_id, "ok", "Approved. The final PDF is built. Check the page below, then approve the PDF.", [
-                        f"Changes applied: {', '.join(map(str, result.approved)) or 'none'}; "
-                        f"skipped: {', '.join(map(str, result.skipped)) or 'none'}.",
-                        f"{b.pages}; {b.free_pt} pt free; {b.checks_pass} checks pass, {b.checks_fail} fail.",
-                        *result.messages])
+                    summary = view.build_summary({"ready": True, "pages": b.pages, "checks_pass": b.checks_pass,
+                                                  "checks_fail": b.checks_fail})
+                    flash(app_id, "ok", "Approved. The final PDF is built: check the page below, then approve it.", [
+                        f"Changes applied: {_numbers(result.approved)}. Skipped: {_numbers(result.skipped)}.",
+                        summary["headline"] + ".", *result.messages])
                 return redirect(app_id)
             finally:
                 conn.close()
@@ -348,6 +374,10 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
             dash.lock.release()
 
     return app
+
+
+def _numbers(values: list[int]) -> str:
+    return ", ".join(map(str, values)) or "none"
 
 
 def _load_json(path: Path) -> dict[str, Any]:

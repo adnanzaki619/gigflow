@@ -64,13 +64,18 @@
       setTimeout(function () {  // after the browser has read the clicked button
         var all = id ? document.querySelectorAll('button[form="' + id + '"]') : form.querySelectorAll("button");
         all.forEach(function (b) { b.disabled = true; });
-        if (busy) {
+        if (busy) {  // inside the bottom bar, where the eye is after the tap
           var note = document.createElement("div");
-          note.className = "flash info";
           note.setAttribute("role", "status");
           note.textContent = busy;
           var bar = document.querySelector(".bar");
-          (bar || form).insertAdjacentElement("beforebegin", note);
+          if (bar) {
+            note.className = "bar-busy";
+            bar.insertAdjacentElement("afterbegin", note);
+          } else {
+            note.className = "flash info";
+            form.insertAdjacentElement("beforebegin", note);
+          }
         }
       }, 0);
     });

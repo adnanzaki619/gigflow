@@ -283,7 +283,7 @@ def test_approve_with_every_change_ticked_calls_the_approve_code_and_reports_onc
     assert r.status_code == 303 and r.headers["location"] == f"/job/{JOB}"
     assert world.recorder.calls == [{"id": JOB, "changes": [1, 2, 3], "skip": []}]
     html = client.get(f"/job/{JOB}").text
-    assert "Approved. The final PDF is built." in html and "27 checks pass" in html and "a note" in html
+    assert "Approved. The final PDF is built: check the page below" in html and "all 27 checks pass" in html and "a note" in html
     assert "Approved. The final PDF" not in client.get(f"/job/{JOB}").text  # shown once
 
 
@@ -349,7 +349,7 @@ def test_approve_with_a_build_that_is_not_ready(world):
     client, _ = make_client(world, approver=Recorder(ready=False))
     client.post(f"/job/{JOB}/approve", data={"offered": "3", "change": ["1", "2", "3"]})
     html = client.get(f"/job/{JOB}").text
-    assert "NOT READY" in html and "exactly 1 page" in html and "Point 2 adds a line." in html
+    assert "does not fit" in html and "exactly 1 page" in html and "Point 2 adds a line." in html
 
 
 def test_an_unexpected_error_names_only_its_class_in_page_and_log(world, caplog):
@@ -664,7 +664,7 @@ def test_the_real_package_shows_and_approves(real_world):
     assert client.post(f"/job/{w.app_id}/approve", data={"offered": str(count), "change": ticked}).status_code == 303
     assert ("build-application.ps1", ["-Id", w.app_id]) in w.ps.calls
     html = client.get(f"/job/{w.app_id}").text
-    assert "Approved. The final PDF is built." in html
+    assert "Approved. The final PDF is built: check the page below" in html
     # The PDF is approved only after he has seen the final page on the card (bug of 2026-12-15).
     assert sql_stage(w) == "pdf sent"
     assert (w.folder / "answers.txt").is_file()
@@ -808,3 +808,28 @@ def test_style_colours_come_from_tokens_defined_for_both_themes():
     hard = [c for c in re.findall(r"#[0-9a-fA-F]{3,6}\b", rules)]
     assert hard == ["#fff"], hard  # only the white behind a picture of a resume page
     assert re.search(r"(?m)^h3 \{", rules) and ".pill.warn" not in rules
+
+
+# --- error pages ------------------------------------------------------------------------------------
+
+def test_an_unknown_job_gets_an_html_page_with_the_way_back(client):
+    r = client.get("/job/2099-01-01-nobody-nothing-here")
+    assert r.status_code == 404 and r.headers["content-type"].startswith("text/html")
+    assert "This job is not in your queue." in r.text and '<a class="btn primary" href="/">Back to queue</a>' in r.text
+    r = client.get("/nothing/here")
+    assert r.status_code == 404 and "There is no page at this address." in r.text and "Back to queue" in r.text
+    assert "Back to queue" in client.get(f"/job/{JOB}/f/final-pdf").text
+
+
+def test_a_crash_gets_an_html_page_without_details(world, monkeypatch, caplog):
+    client, _ = make_client(world)
+
+    def boom(*a, **k):
+        raise RuntimeError("Example Co secret detail")
+
+    monkeypatch.setattr(data, "list_jobs", boom)
+    with caplog.at_level(logging.DEBUG):
+        r = client.get("/")
+    assert r.status_code == 500 and r.headers["content-type"].startswith("text/html")
+    assert "Something went wrong" in r.text and "Back to queue" in r.text and "secret" not in r.text
+    assert "secret" not in caplog.text and "RuntimeError" in caplog.text

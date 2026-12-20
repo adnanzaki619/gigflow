@@ -138,3 +138,5 @@ tr.st-stopped td { background: var(--attention-bg); }
   table.check td:nth-child(3)::before { content: "The page shows: "; color: var(--muted); }
 }
 .bar-note { flex: 1 0 100%; text-align: center; font-weight: 600; color: var(--attention); padding: 4px 0; }
+.bar-busy { flex: 1 0 100%; text-align: center; padding: 6px 10px; border-radius: 8px; background: var(--info-bg); font-size: var(--fs-3); }
+.error-page .btn { margin-top: 4px; }
