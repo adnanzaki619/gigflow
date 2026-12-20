@@ -155,19 +155,58 @@ def sql(world, query, *args):
 
 # --- the queue ----------------------------------------------------------------------------------
 
-def test_home_shows_counts_and_puts_the_review_first(client):
+def test_home_shows_what_needs_you_first(client):
     r = client.get("/")
     assert r.status_code == 200
     html = r.text
-    assert "1</div>" in html and "job needs" in html and "2 jobs in the queue" in html
+    assert '<div class="big">1</div>' in html and "job needs you" in html and "2 jobs in the queue" in html
     assert html.index("Example Co") < html.index("Sample Inc")  # the package waiting for review comes first
-    assert "review 1" in html and "fit high" in html and "no package yet" in html
-    assert 'href="/?stage=analysis"' in html and 'href="/job/' + JOB + '"' in html
+    assert '<span class="step attention">Review 3 changes · 1 answer needs you</span>' in html
+    assert '<span class="step neutral">Preparing</span>' in html and '<span class="pill ok">High fit</span>' in html
+    assert ">Needs you <" in html and ">In progress <" in html and "Archived" not in html
+    assert "review 1" not in html.lower() and "proposal sent" not in html and "no package yet" not in html
+    assert '<h1 class="visually-hidden">Job queue</h1>' in html and 'href="/job/' + JOB + '"' in html
 
 
-def test_home_filters_by_stage(client):
-    html = client.get("/", params={"stage": "analysis"}).text
-    assert "Sample Inc" in html and "Example Co" not in html
+def queue_world(world):
+    """Jobs at every kind of stage: a final PDF to check, a filled form, a skipped one, an applied one."""
+    from gigflow import fill
+    conn = db.connect(world.db_path)
+    for app_id, company, stage in (("2026-01-11-pdf-co-dev", "Pdf Co", "pdf sent"),
+                                   ("2026-01-12-form-co-dev", "Form Co", "pdf approved"),
+                                   ("2026-01-13-fill-co-dev", "Fill Co", "pdf approved"),
+                                   ("2026-01-09-gone-co-dev", "Gone Co", "closed"),
+                                   ("2026-01-08-sent-co-dev", "Sent Co", "applied")):
+        add_job(conn, app_id, company, "Developer", stage)
+        (world.jobs / app_id).mkdir(parents=True, exist_ok=True)
+    with conn:
+        conn.execute("UPDATE applications SET result = 'skipped by you' WHERE stage = 'closed'")
+    conn.close()
+    review = fill.Review2("2026-01-12-form-co-dev", "2026-01-12 10:00", "greenhouse", "https://x.example", False, "r.pdf")
+    fill.save_review(world.db_path.parent, review)
+
+
+def test_home_counts_every_job_that_needs_you_and_groups_the_rest(world):
+    queue_world(world)
+    client, dash = make_client(world)
+    html = client.get("/").text
+    assert '<div class="big">3</div>' in html  # Review 1, the final PDF, the filled form
+    needs = html[html.index('id="h-needs"'):html.index('id="h-progress"')]
+    assert "Example Co" in needs and "Pdf Co" in needs and "Form Co" in needs and "Fill Co" not in needs
+    assert "Check final PDF" in needs and "Check filled form" in needs
+    progress = html[html.index('id="h-progress"'):html.index('id="h-applied"')]
+    assert "Sample Inc" in progress and "Fill Co" in progress and "Fill the form on your computer" in progress
+    assert html.index('id="h-applied"') < html.index('<details class="group" id="archived">') < html.index("Gone Co")
+    assert "Skipped" in html and ">All <b>6</b>" in html and "6 jobs in the queue, 1 archived" in html
+
+
+def test_home_shows_one_group(world):
+    queue_world(world)
+    client, _ = make_client(world)
+    html = client.get("/", params={"show": "archived"}).text
+    assert "Gone Co" in html and "Example Co" not in html and "<details" not in html
+    assert 'class="chip on" href="/?show=archived" aria-current="page"' in html
+    assert "Example Co" in client.get("/", params={"show": "nonsense"}).text
 
 
 def test_home_is_empty_without_jobs(world):
@@ -175,7 +214,9 @@ def test_home_is_empty_without_jobs(world):
     with conn:
         conn.execute("DELETE FROM applications")
     conn.close()
-    assert "No jobs" in make_client(world)[0].get("/").text
+    html = make_client(world)[0].get("/").text
+    assert "No jobs yet" in html and "gigflow discover" in html and "gigflow intake &lt;url&gt;" in html
+    assert 'data-copy="gigflow discover"' in html
 
 
 # --- the card -------------------------------------------------------------------------------------
@@ -399,7 +440,7 @@ def test_skip_closes_the_job_in_database_and_tracker(world, client):
     assert (tracker_row["Stage"], tracker_row["Result"]) == ("closed", "skipped by you")
     html = client.get(f"/job/{JOB}").text
     assert "Skipped. The job is closed" in html and "Skipped by you." in html and 'id="approve-button"' not in html
-    assert "skipped" in client.get("/").text
+    assert "Skipped" in client.get("/").text
 
 
 def test_skip_is_refused_after_the_application_went_out(world, client):
@@ -674,7 +715,7 @@ def test_the_real_package_shows_and_approves(real_world):
     assert client.post(f"/job/{w.app_id}/pdf-ok").status_code == 303
     assert sql_stage(w) == "pdf approved"
     assert "PDF approved." in client.get(f"/job/{w.app_id}").text
-    assert "pdf approved" in client.get("/").text
+    assert "Fill the form on your computer" in client.get("/").text
     assert client.post(f"/job/{w.app_id}/pdf-ok").status_code == 303  # twice: refused with a message
     assert "Not approved" in client.get(f"/job/{w.app_id}").text
 
@@ -711,7 +752,7 @@ def test_job_waiting_for_posting_text_shows_the_stage_and_the_retry_command(worl
     conn.close()
     client = make_client(world)[0]
     home = client.get("/").text
-    assert "posting text needed" in home
+    assert '<span class="step attention">Paste the posting text</span>' in home
     assert f"gigflow retry {OTHER}" in home
     assert f"gigflow retry {JOB}" not in home
     card = client.get(f"/job/{OTHER}").text

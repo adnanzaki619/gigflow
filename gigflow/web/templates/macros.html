@@ -1,0 +1,4 @@
+{# A command to run on his computer, with a copy button (shown only where the page script can copy). #}
+{% macro command(text) -%}
+<span class="cmd"><code>{{ text }}</code><button type="button" class="link copy" data-copy="{{ text }}" hidden>Copy command</button></span>
+{%- endmacro %}

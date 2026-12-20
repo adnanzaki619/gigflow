@@ -193,17 +193,19 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
     # --- pages -------------------------------------------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse)
-    def home(request: Request, stage: str = ""):
+    def home(request: Request, show: str = ""):
         conn = dash.conn()
         try:
-            jobs = data.list_jobs(conn, dash.jobs_dir)
+            jobs = data.list_jobs(conn, dash.jobs_dir, dash.data_dir)
         finally:
             conn.close()
-        counts = data.queue_counts(jobs)
-        shown = [j for j in jobs if j["stage"] == stage] if stage else jobs
+        groups = data.queue_groups(jobs)
+        show = show if show in {g["key"] for g in groups} else ""
         return page(request, "home.html", {
-            "jobs": shown, "counts": counts, "stage": stage, "total": len(jobs),
-            "review_count": sum(1 for j in jobs if j["needs_review"]),
+            "groups": [g for g in groups if g["key"] == show] if show else groups, "all_groups": groups,
+            "show": show, "total": len(jobs),
+            "needs_count": sum(1 for j in jobs if j["group"] == "needs"),
+            "archived": sum(1 for j in jobs if j["group"] == "archived"),
         })
 
     @app.get("/job/{app_id}", response_class=HTMLResponse)

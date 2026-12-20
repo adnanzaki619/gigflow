@@ -10,11 +10,13 @@ import json
 import os
 import re
 import sqlite3
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from .. import keywords, review
-from ..db import STAGES, add_event
+from . import view
+from ..db import add_event
 from ..fit import JOB_ID
 from ..intake import NEXT_TEXT
 from ..tracker import HEADER, update_row
@@ -45,7 +47,11 @@ def job_folder(jobs_dir: Path, app_id: str) -> Path:
 
 # --- the queue ------------------------------------------------------------------------------
 
-def list_jobs(conn: sqlite3.Connection, jobs_dir: Path) -> list[dict[str, Any]]:
+def list_jobs(conn: sqlite3.Connection, jobs_dir: Path, data_dir: Path | None = None,
+              today: date | None = None) -> list[dict[str, Any]]:
+    """Every job with where it stands (`view.status`), its age, and the facts of its row.
+
+    Sorted by group (needs you, in progress, applied, archived), newest first inside each group."""
     rows = conn.execute(
         "SELECT a.id, a.stage, a.fit, a.variant, a.result, a.next_action, a.updated_at, "
         "COALESCE(p.company, '') AS company, COALESCE(p.title, '') AS title, COALESCE(p.location, '') AS location "
@@ -53,7 +59,8 @@ def list_jobs(conn: sqlite3.Connection, jobs_dir: Path) -> list[dict[str, Any]]:
     ).fetchall()
     jobs = []
     for r in rows:
-        has_package = (Path(jobs_dir) / r["id"] / "review1.json").is_file()
+        folder = Path(jobs_dir) / r["id"]
+        has_package = (folder / "review1.json").is_file()
         job = dict(r)
         job["has_package"] = has_package
         job["needs_review"] = has_package and r["stage"] == REVIEW_STAGE
@@ -61,17 +68,24 @@ def list_jobs(conn: sqlite3.Connection, jobs_dir: Path) -> list[dict[str, Any]]:
         # Intake ran but posting.md has no text: he pastes it in, then `gigflow retry <id>` carries on.
         job["needs_text"] = r["stage"] == "intake" and r["next_action"] == NEXT_TEXT
         job["retry_command"] = f"gigflow retry {r['id']}" if job["needs_text"] else ""
+        package: dict[str, Any] = _load(folder / "review1.json") if job["needs_review"] else {}
+        review2 = load_review2(data_dir, r["id"]) if r["stage"] == "pdf approved" else None
+        job.update(view.status(r["stage"], skipped=job["skipped"], has_package=has_package,
+                               eligible=package.get("eligible"), needs_text=job["needs_text"], review2=review2,
+                               changes=len(package.get("changes", []) or []),
+                               open_answers=len(open_answers(package)) if package else 0, result=r["result"] or ""))
+        job["age"] = view.age(r["updated_at"], today)
+        job["fit_tone"] = view.FIT_TONES.get(r["fit"] or "", "neutral")
         jobs.append(job)
-    jobs.sort(key=lambda j: not j["needs_review"])  # stable: newest first inside each group
+    order = [key for key, _ in view.GROUPS]
+    jobs.sort(key=lambda j: order.index(j["group"]))  # stable: newest first inside each group
     return jobs
 
 
-def queue_counts(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One entry per stage that has jobs, in the order of the workflow."""
-    counts = {s: 0 for s in STAGES}
-    for j in jobs:
-        counts[j["stage"]] = counts.get(j["stage"], 0) + 1
-    return [{"stage": s, "count": n} for s, n in counts.items() if n]
+def queue_groups(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The groups of the queue that have jobs, in order: [{"key", "heading", "jobs"}]."""
+    return [{"key": key, "heading": heading, "jobs": [j for j in jobs if j["group"] == key]}
+            for key, heading in view.GROUPS if any(j["group"] == key for j in jobs)]
 
 
 # --- the card ---------------------------------------------------------------------------------

@@ -26,6 +26,19 @@
   boxes().forEach(function (b) { b.addEventListener("change", label); });
   label();
 
+  // "Copy command": shown only where the clipboard can be written (a secure page or this computer).
+  if (navigator.clipboard && window.isSecureContext) {
+    document.querySelectorAll("[data-copy]").forEach(function (button) {
+      button.hidden = false;
+      button.addEventListener("click", function () {
+        navigator.clipboard.writeText(button.getAttribute("data-copy")).then(function () {
+          button.textContent = "Copied";
+          setTimeout(function () { button.textContent = "Copy command"; }, 1600);
+        });
+      });
+    });
+  }
+
   // Answers typed but not saved: each answer is its own form, so its text would be lost on approve or on leaving.
   function unsaved() {
     var out = [];
