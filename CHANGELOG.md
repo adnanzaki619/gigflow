@@ -4,6 +4,32 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Command line and first run. **`gigflow init`** makes a working setup: the data folder with a copy of the sample
+  profile, an empty blocklist and the database, a workspace with the made-up sample kit (only when the folder is new
+  or empty) and `~/.gigflow.toml` (a key the file already sets to another folder is kept unless `--force`; other
+  lines are kept). **`doctor`** marks each item OK, MISSING or OPTIONAL, says where the data folder and the
+  workspace came from (env or settings file), exits 1 when something required is missing and ends with the next
+  command ("Next: gigflow init", "Ready. Next: ..."). The workspace setting is now `GIGFLOW_WORKSPACE` /
+  `workspace`; `GIGFLOW_SEARCH_ROOT` and `job_search_root` still work. **`gigflow jobs`** lists every job with the
+  dashboard's stage name, next step and age; **`gigflow next <job>`** names the command to run. Job ids accept a
+  unique prefix; an unknown id lists the known ones and how to make one. Commands are grouped as `gigflow job ...`
+  (intake, fit, propose, answers, prepare, retry, approve, fill, and the new `applied` and `outcome`, which mirror
+  the dashboard's controls), `gigflow data ...` (import-tracker, export-tracker, seed-answers) and `gigflow dev ...`
+  (eval, rag, mcp, guard, install-hooks); every old flat name still works and is hidden from the help. `--help`
+  has a typical-flow epilog and defines Review changes, Check final PDF and Check filled form; every argument has
+  a help string and every command an example; `serve --help` states the default address. Errors: one line
+  ("gigflow: ERROR <message>", exit 1) instead of a traceback for file, value and GigFlow errors; `--debug` shows
+  the traceback; `retry` no longer reports itself as "prepare". Defaults: `prepare <url>` runs intake first;
+  `seed-answers` takes today and the job folder of the file; `--jobs-dir` is global; the tracker CSV defaults to the
+  data folder; `eval --suite` is checked before anything runs and `--stub` is implied without `--live`. Output:
+  `eval` prints a four-line PASS/FAIL summary against the thresholds (tables with `--verbose` or `--report
+  FILE.md`; CI keeps the tables with `--verbose`); model commands print step lines ("[1/1] fit (one model call) ...
+  done 12s") and a Next line; paths relative to the workspace or data folder (full paths in doctor); colour (red
+  ERROR, yellow NEEDS YOU, green OK) only on a terminal and never with `NO_COLOR`. The privacy guard without a
+  blocklist checks contact data only (before, every commit failed); `install-hooks --dry-run` and `--uninstall`
+  (it now installs into the common git folder, so worktrees share the hooks). `intake` says the PowerShell build
+  tools are not in this repository instead of "Tool not found". Tests no longer read the settings of the machine
+  they run on.
 - Dashboard: the ends of the flow. A **Leads** tab next to the queue lists the open leads of `gigflow discover` (not
   dropped, closed, dismissed or already a job): fit tag, company, title, place and remote rule, pay, posted date, age
   and the fit reason on one line; filter by fit (high, medium, low, not checked) and kind, sort by fit then newest or

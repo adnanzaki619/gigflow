@@ -218,8 +218,8 @@ def checks() -> tuple[list[Check], str, bool]:
     elif not tools_missing and cli:
         nxt = "Ready. Next: gigflow intake <url>"
     else:
-        nxt = ("Ready. Next: gigflow eval, then gigflow rag <words> (intake needs the build tools and the claude "
-               "CLI marked OPTIONAL above)")
+        need = " and ".join(x for x, gone in (("the build tools", tools_missing), ("the claude CLI", not cli)) if gone)
+        nxt = f"Ready. Next: gigflow eval, then gigflow rag <words> (intake needs {need}: OPTIONAL above)"
     return out, nxt, ready
 
 

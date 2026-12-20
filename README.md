@@ -8,7 +8,7 @@ every claim against the sources, shows a keyword coverage table, builds the resu
 stopping before Submit. You approve each change and click Submit yourself.
 
 [![ci](https://github.com/adnanzaki619/gigflow/actions/workflows/ci.yml/badge.svg)](https://github.com/adnanzaki619/gigflow/actions/workflows/ci.yml)
-![python](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue)
+![python](https://img.shields.io/badge/python-3.12%2B-blue)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 <p>
@@ -70,50 +70,79 @@ what reaches an employer.
 
 ## Quick start
 
-Needs Python 3.12 or newer. Everything below uses made-up sample data; no model call and no private data.
+Needs Python 3.12 or newer. Everything below runs on made-up sample data: no model call, no network, no private
+data.
 
 ```powershell
 git clone https://github.com/adnanzaki619/gigflow.git
 cd gigflow
 py -3 -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
-.venv\Scripts\python -m pytest -q                       # 754 tests, no network, no model
-.venv\Scripts\gigflow doctor                            # config, sample profile, is `claude` on PATH
-.venv\Scripts\gigflow eval --dataset public --suite all --stub
-```
-
-Retrieval on the sample kit: copy `examples/eval-sample/workspace` to a folder outside the repository, then
-
-```powershell
-$env:GIGFLOW_DATA = "C:\temp\gigflow-data"              # any empty folder
-$env:GIGFLOW_SEARCH_ROOT = "C:\temp\sample-workspace"   # the copy of examples/eval-sample/workspace
+.venv\Scripts\python -m pip install -e .      # or: pipx install .
+.venv\Scripts\gigflow init                     # data folder, sample profile, database, sample workspace, ~/.gigflow.toml
+.venv\Scripts\gigflow doctor                   # OK / MISSING / OPTIONAL per item, then the next command
+.venv\Scripts\gigflow eval                     # the evals on the public sample set
 .venv\Scripts\gigflow rag screen reader accessibility
 ```
 
-The full pipeline (`intake`, `prepare`, `approve`) needs the `claude` CLI and a workspace with the PowerShell resume
-build tools I use; those tools are not in this repository. The form filler needs `pip install -e ".[fill]"` and an
-installed Chrome.
+Expected output (shortened):
 
-**Your own data.** Set `GIGFLOW_DATA` (or `data_dir` in `~/.gigflow.toml`) to a private folder holding
-`gigflow.sqlite3`, `profile.yaml` (contact data and standing answers; see `examples/sample-profile.yaml`) and
-`blocklist.txt`. Then `gigflow install-hooks` installs the privacy guard.
+```text
+> gigflow doctor
+  OK       data folder   C:\Users\you\gigflow-data  (from config C:\Users\you\.gigflow.toml)
+  OK       workspace     C:\Users\you\gigflow-data\workspace  (from config ...)
+  OPTIONAL build tools   ...\workspace\tools  not in this repository: intake, prepare, approve need them
+Ready. Next: gigflow eval, then gigflow rag <words> (intake needs the build tools: OPTIONAL above)
+> gigflow eval
+eval sample: grounding, retrieval (no model call)
+  grounding  PASS  pass_rate 100%, planted_caught 100%
+  retrieval  PASS  labels 15, recall_hybrid_k20 100%, recall_shown 100%, unresolved 0
+Result: PASS, 6 of 6 thresholds met. Full tables: --verbose, or --report FILE.md
+> gigflow rag screen reader accessibility
+index: 44 entries (...); rebuilt now; file rag-index.json
+0.182  R2: ### R2. Accessibility ...
+```
+
+`gigflow --help` shows the commands and the typical flow; `gigflow jobs` lists your jobs and `gigflow next <job>`
+says what to run for one of them. Commands are grouped: `gigflow job ...` (one job, step by step), `gigflow data
+...` (tracker and answer bank import and export) and `gigflow dev ...` (evals, retrieval, MCP server, privacy
+guard). The older flat names (`gigflow fit`, `gigflow eval`, ...) still work.
+
+The full pipeline (`job intake`, `job prepare`, `job approve`) needs the `claude` CLI and the PowerShell resume
+build tools of my own setup, which are not in this repository (see Limitations); `doctor` says whether they are
+there. The form filler needs `pip install -e ".[fill]"` and an installed Chrome.
+
+**Your own data.** `gigflow init --data <folder> --workspace <folder>` (both outside the repository) writes
+`~/.gigflow.toml`; the environment variables `GIGFLOW_DATA` and `GIGFLOW_WORKSPACE` win over it (the older
+`GIGFLOW_SEARCH_ROOT` still works). The data folder holds `gigflow.sqlite3`, `profile.yaml` (contact data and
+standing answers; init copies `examples/sample-profile.yaml`) and `blocklist.txt`. Then `gigflow dev
+install-hooks` installs the privacy guard (`--dry-run` shows what it would do).
+
+## For contributors
+
+```powershell
+.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pytest -q             # 814 tests, no network, no model
+.venv\Scripts\gigflow eval --suite all --verbose
+```
 
 ## Features
 
 | Command | What it does |
 | --- | --- |
 | `gigflow discover` | Reads the public boards of the companies in a discovery file (Greenhouse, Ashby, Lever, JazzHR, SmartRecruiters, Workday, Workable, Recruitee, BambooHR, Rippling, schema.org `JobPosting` pages; experimental: the Hacker News "Who is hiring" thread). Filters by role, level, place, visa and clearance; skips jobs already tracked and excluded employers; drops closed posts; fit-checks the most likely posts and writes a ranked Markdown list. Reads the pay range from the post text when the board gives none (CAD, USD, GBP, EUR; yearly or hourly; English and French forms; no guess when unclear); `--sort-pay` orders the list by pay and `--min-pay CAD:120k` hides posts whose stated pay tops out lower. Obeys robots.txt and never retries a refusal. `--recheck` marks closed posts in older lists. |
-| `gigflow intake <url>` | Saves the posting, a job folder and a database row. No model call. |
-| `gigflow fit <job>` | One model call: eligibility, best resume variant, fit, keyword table (required and preferred). |
-| `gigflow propose <job>` | One model call proposes resume changes as exact old text, new text and source ids; Python checks each one. No file is edited. |
-| `gigflow answers <job>` | Fills form fields from standing answers, then from a rule table of common fields (name, email, phone, links, address, place, work authorization, sponsorship, "how did you hear", pronouns), then from the bank of approved answers, and only then drafts the rest with the model, with citations. Reports how many fields each path answered. Salary, references and consent go to a "needs you" list. Per-field length limits are enforced. |
-| `gigflow prepare <job>` | Fit, proposals, answers and a preview build in one review package. |
+| `gigflow init`, `doctor`, `jobs`, `next <job>` | First run and where things stand: init makes a working setup on the sample data; doctor marks each item OK, MISSING or OPTIONAL, says where each setting came from and ends with the next command; jobs lists every job with its stage and next step; next names the command to run for one job. No model call. |
+| `gigflow job intake <url>` | Saves the posting, a job folder and a database row. No model call. |
+| `gigflow job fit <job>` | One model call: eligibility, best resume variant, fit, keyword table (required and preferred). |
+| `gigflow job propose <job>` | One model call proposes resume changes as exact old text, new text and source ids; Python checks each one. No file is edited. |
+| `gigflow job answers <job>` | Fills form fields from standing answers, then from a rule table of common fields (name, email, phone, links, address, place, work authorization, sponsorship, "how did you hear", pronouns), then from the bank of approved answers, and only then drafts the rest with the model, with citations. Reports how many fields each path answered. Salary, references and consent go to a "needs you" list. Per-field length limits are enforced. |
+| `gigflow job prepare <job>` | Fit, proposals, answers and a preview build in one review package. |
 | `gigflow serve` | Phone-friendly dashboard. The queue is grouped by what needs you (a package to review, a final PDF or a filled form to check), each job with its next step. A job's page follows the work: what needs you, the changes with their sources and the page they make, the drafted answers (edited in place, with the form's length limit), then one approve button that applies exactly the ticked changes. Undo: send a final PDF back to the review, or restore a skipped job. A Leads tab lists what `gigflow discover` found (fit, pay, place, age, the fit reason; filter by fit and kind, sort by fit or pay): open the posting, mark it Not interested (with Undo; discover keeps it out), or prepare it in the background after a page that says it uses model calls. From the "Fill the form" stage on, record an application you sent yourself (date and note); then a follow-up date (due ones count as needing you) and the outcome: interview, offer, rejected or withdrawn, each kept with its date. Light and dark themes follow the system or a switch in the header. Binds to this PC only; opening it to the home network requires a token. |
-| `gigflow approve <job>` | Applies only the approved changes and builds the final PDF. |
-| `gigflow fill <job>` | After you approve the final page: fills the Greenhouse, Ashby or Workday form in your Chrome and stops before Submit (Workday: step by step up to its review page; it stops at a sign-in or account page and never creates an account or types a password). A field the approved answers do not cover is matched without a model by its label, `autocomplete`, `name`, `id`, automation id, `aria-label` or placeholder. The job page then shows the filled form to check: what was filled (and by which path) and what is left to you. |
-| `gigflow eval` | Grounding, retrieval and verdict suites on the public sample set or a private labelled set. |
-| `gigflow mcp` | Read-only MCP server on stdio. |
-| `gigflow guard` | The privacy check the git hooks run. |
+| `gigflow job approve <job>` | Applies only the approved changes and builds the final PDF. |
+| `gigflow job fill <job>` | After you approve the final page: fills the Greenhouse, Ashby or Workday form in your Chrome and stops before Submit (Workday: step by step up to its review page; it stops at a sign-in or account page and never creates an account or types a password). A field the approved answers do not cover is matched without a model by its label, `autocomplete`, `name`, `id`, automation id, `aria-label` or placeholder. The job page then shows the filled form to check: what was filled (and by which path) and what is left to you. |
+| `gigflow job applied <job>`, `job outcome <job> interview` | Record that you submitted, and what came of it (as on the dashboard). |
+| `gigflow dev eval` | Grounding, retrieval and verdict suites on the public sample set or a private labelled set. |
+| `gigflow dev mcp` | Read-only MCP server on stdio. |
+| `gigflow dev guard` | The privacy check the git hooks run. |
 
 <img src="docs/dashboard-keywords.png" alt="Keyword coverage: required and preferred keywords of a sample posting, each marked covered, supported, or needs confirmation, under a one-line summary" width="60%">
 
@@ -123,7 +152,7 @@ confirm also shows under Needs you.
 
 ## Testing
 
-- **754 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
+- **814 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
   test runs only where Chrome and Playwright are installed.
 - **CI** (GitHub Actions, Windows, Python 3.12 and 3.13): the tests, then the public eval suites, which fail the
   build when a threshold in `examples/eval-sample/eval.json` is missed.
@@ -168,7 +197,7 @@ gigflow/     the package: cli, sources, discover, pay, liveness, fit, rag, propo
 examples/    sample profile, sample discovery file, the made-up eval set
 docs/        README images
 hooks/       git hooks of the privacy guard
-tests/       540 tests
+tests/       814 tests
 ```
 
 The project was called job-agent before; the old command, settings and database names still work as aliases.
