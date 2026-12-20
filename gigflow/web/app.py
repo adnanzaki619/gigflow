@@ -66,7 +66,9 @@ class Dashboard:
 def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> FastAPI:
     app = FastAPI(title="gigflow", docs_url=None, redoc_url=None, openapi_url=None)
     templates = Jinja2Templates(directory=str(HERE / "templates"))
-    templates.env.filters.update(source_pills=view.source_pills, source_label=view.source_label)
+    templates.env.filters.update(source_pills=view.source_pills, source_label=view.source_label,
+                                 flag_text=view.flag_text)
+    templates.env.tests["match_profile"] = lambda value: str(value).startswith("profile:")
     templates.env.globals.update(build_summary=view.build_summary, rejected_text=view.rejected_text,
                                  stage_label=view.stage_label, keyword_summary=view.keyword_summary,
                                  fit_tones=view.FIT_TONES)

@@ -224,10 +224,14 @@ def test_home_is_empty_without_jobs(world):
 def test_card_shows_the_whole_package(client):
     html = client.get(f"/job/{JOB}").text
     for text in ["Example Co", "Mobile Engineer", "Springfield, ON (hybrid)", "Meets each required item.", "Remote is listed.",
-                 "Old summary text.", "New summary text.", "PL1", "C:Compose", "CHECK: longer than the old text",
-                 "ADDS A LINE", "Move to position 1", "Rejected by the checks", "Terraform", "Did you measure start-up time?",
-                 "Jane Doe", "profile:contact.full_name", "CONFIRM: check the number", "NEEDS YOU: a salary is required",
-                 "Needs you (1)", "READY.", "27 checks pass", "How this package was made", "R16", "WR8"]:
+                 "Old summary text.", "New summary text.", 'title="PL1"', "C:Compose", "Check: longer than the old text",
+                 "Adds a line", "Move to position 1", "Dropped by the checks", "Not on your resume: Terraform",
+                 "Did you measure start-up time?", "Jane Doe", 'title="profile:contact.full_name"',
+                 "Confirm: check the number", "Needs you: a salary is required", "Needs you (4)",
+                 "Fits on 1 page · all 27 checks pass", "How this package was made", "R16", "WR8",
+                 "Point library", "Approved resume line", "Your profile: contact", "From your profile",
+                 "Written by GigFlow", "Dropped an edit to Point 5: its source could not be found",
+                 "Free space at the bottom: 27.8 pt"]:
         assert text in html, text
     assert f'src="/job/{JOB}/f/preview-page"' in html
     assert 'name="change" value="3"' in html and 'id="approve-button"' in html and "Approve 3 changes" in html
@@ -238,7 +242,7 @@ def test_card_shows_the_whole_package(client):
 def test_card_leaks_no_local_path_and_has_no_external_resource(client):
     html = client.get(f"/job/{JOB}").text
     assert "C:\\" not in html and "C:/" not in html and "secret" not in html
-    assert "(final)" not in html and "preview, see above" in html
+    assert "(final)" not in html and "(the preview above)" in html
     for url in ("http://", "https://"):
         for part in html.split(url)[1:]:
             assert part.startswith(("jobs.example.com")), part[:40]  # only links to the posting and the form page
@@ -274,7 +278,9 @@ def test_card_text_is_escaped(world):
 
 def test_card_of_a_job_without_package(client):
     html = client.get(f"/job/{OTHER}").text
-    assert "no Review 1 package" in html.replace("has no Review 1 package", "no Review 1 package")
+    assert "<h1>Sample Inc</h1>" in html and "Backend Developer" in html and "Springfield, ON" in html  # from the database
+    assert "Medium fit" in html and 'href="https://jobs.example.com/x"' in html
+    assert "<h2>No package yet</h2>" in html and f'data-copy="gigflow prepare {OTHER}"' in html and "Skip this job" in html
     assert 'id="approve-button"' not in html
 
 
@@ -290,7 +296,7 @@ def test_card_not_ready_build_shows_the_problems(world):
                                   "explanation": "Change 2 adds a line."}
     wjson(world.folder / "review1.json", package(build=build))
     html = make_client(world)[0].get(f"/job/{JOB}").text
-    assert "NOT READY." in html and "exactly 1 page" in html and "Change 2 adds a line." in html
+    assert "Does not fit yet" in html and "exactly 1 page" in html and "Change 2 adds a line." in html
 
 
 def test_unknown_and_malformed_ids_are_404(client):
@@ -424,8 +430,9 @@ def test_after_approval_the_card_shows_the_result_and_no_buttons(world):
         conn.execute("UPDATE applications SET stage = 'pdf approved' WHERE id = ?", (JOB,))
     conn.close()
     html = make_client(world)[0].get(f"/job/{JOB}").text
-    assert "pdf approved" in html and "changes 1, 3; skipped 2" in html
-    assert 'id="approve-button"' not in html and "/f/final-pdf" in html and "Edit this answer" not in html
+    assert "Fill the form on your computer" in html and "changes 1, 3 applied; 2 skipped" in html
+    assert 'id="approve-button"' not in html and "/f/final-pdf" in html and "data-editor" not in html
+    assert f'data-copy="gigflow fill {JOB}"' in html and "never clicks Submit" in html
     assert make_client(world)[0].get(f"/job/{JOB}/f/final-pdf").content.endswith(b"final")
 
 
@@ -439,7 +446,7 @@ def test_skip_closes_the_job_in_database_and_tracker(world, client):
     tracker_row = tracker.read_rows(world.root / "applications" / "tracker.csv")[0]
     assert (tracker_row["Stage"], tracker_row["Result"]) == ("closed", "skipped by you")
     html = client.get(f"/job/{JOB}").text
-    assert "Skipped. The job is closed" in html and "Skipped by you." in html and 'id="approve-button"' not in html
+    assert "Skipped. The job is closed" in html and "You skipped this job." in html and 'id="approve-button"' not in html
     assert "Skipped" in client.get("/").text
 
 
@@ -466,7 +473,8 @@ def test_edit_answer_changes_both_files_and_clears_the_needs_you(world, client):
         assert doc["needs_person"] == []
         assert next(f for f in rows if f["n"] == 3)["answer"] == "I built it. It shipped."  # others untouched
     html = client.get(f"/job/{JOB}").text
-    assert "edited by you" in html and "Needs you (" not in html and "CAD 150,000" in html
+    assert "edited by you" in html and "still needs you" not in html and "CAD 150,000" in html
+    assert 'href="#answer-4">Write the answer' not in html and "Needs you (3)" in html  # the keyword and gaps stay
     detail = sql(world, "SELECT detail FROM events WHERE kind = 'answer edited'")[0][0]
     assert detail == "field 4"  # the text is not copied into the event log
 
@@ -496,7 +504,7 @@ def test_edit_answer_keeps_to_the_limit_of_the_field(world, client):
                 f["limit"] = 20
         (world.folder / name).write_text(json.dumps(doc), encoding="utf-8")
     html = client.get(f"/job/{JOB}").text
-    assert "at most 20 characters" in html and 'maxlength="20"' in html
+    assert 'data-counter="3" aria-live="polite">23 / 20</span>' in html and 'class="counter over"' in html
     client.post(f"/job/{JOB}/answer/3", data={"text": "x" * 21})
     assert "at most 20 characters for this field; your text has 21" in client.get(f"/job/{JOB}").text
     client.post(f"/job/{JOB}/answer/3", data={"text": "I built it."})
@@ -510,8 +518,36 @@ def test_edit_answer_only_while_waiting_for_review_1(world, client):
         conn.execute("UPDATE applications SET stage = 'pdf approved' WHERE id = ?", (JOB,))
     conn.close()
     client.post(f"/job/{JOB}/answer/1", data={"text": "changed"})
-    assert "only while the job waits for Review 1" in client.get(f"/job/{JOB}").text
+    assert "only while the changes wait for your review" in client.get(f"/job/{JOB}").text
     assert json.loads((world.folder / "answers.json").read_text(encoding="utf-8"))["fields"][0]["answer"] == "Jane Doe"
+
+
+def test_answer_editors_fit_the_answer_and_open_where_input_is_needed(client):
+    html = client.get(f"/job/{JOB}").text
+    one = html[html.index('id="answer-1"'):html.index('id="answer-2"')]
+    assert '<input type="text" name="text" value="Jane Doe"' in one and 'aria-label="Full name"' in one
+    assert '<details class="edit"><summary>Edit' in one  # closed: the answer is there
+    three = html[html.index('id="answer-3"'):html.index('id="answer-4"')]
+    assert "<textarea" in three and "data-grow" in three and 'aria-label="Tell us about a feature you built."' in three
+    four = html[html.index('id="answer-4"'):]
+    assert '<details class="edit" open>' in four  # required and empty: the editor is open
+    assert "From your profile" not in four[:four.index("Needs you:")] and "Your profile: salary" in four
+    assert 'rows="7"' not in html
+
+
+def test_after_review_the_package_folds_away(world):
+    (world.folder / "page-0115-1030.png").write_bytes(PNG)
+    wjson(world.folder / "proposal.json", {"variant": "android", "changes": package()["changes"], "approved": True,
+                                          "approved_on": "2026-01-15 10:30", "approved_changes": [1],
+                                          "skipped_changes": [2, 3]})
+    conn = db.connect(world.db_path)
+    with conn:
+        conn.execute("UPDATE applications SET stage = 'pdf sent' WHERE id = ?", (JOB,))
+    conn.close()
+    html = make_client(world)[0].get(f"/job/{JOB}").text
+    assert html.index("Check the final PDF") < html.index('<details class="panel past"><summary>What you reviewed')
+    assert html.index("What you reviewed") < html.index("Old summary text.")
+    assert "Needs you (" not in html and 'id="approve-button"' not in html
 
 
 def test_edited_text_is_escaped_in_the_page(world, client):
@@ -711,7 +747,7 @@ def test_the_real_package_shows_and_approves(real_world):
     assert (w.folder / "answers.txt").is_file()
     (w.folder / "page-0115-1005.png").write_bytes(b"png")
     html = client.get(f"/job/{w.app_id}").text
-    assert "Check the final page" in html and f'action="/job/{w.app_id}/pdf-ok"' in html
+    assert "Check the final PDF" in html and f'action="/job/{w.app_id}/pdf-ok"' in html
     assert client.post(f"/job/{w.app_id}/pdf-ok").status_code == 303
     assert sql_stage(w) == "pdf approved"
     assert "PDF approved." in client.get(f"/job/{w.app_id}").text
@@ -756,7 +792,7 @@ def test_job_waiting_for_posting_text_shows_the_stage_and_the_retry_command(worl
     assert f"gigflow retry {OTHER}" in home
     assert f"gigflow retry {JOB}" not in home
     card = client.get(f"/job/{OTHER}").text
-    assert "Posting text needed" in card and f"gigflow retry {OTHER}" in card
+    assert "Paste the posting text" in card and f"gigflow retry {OTHER}" in card
     assert f"gigflow retry {JOB}" not in client.get(f"/job/{JOB}").text
 
 
@@ -801,7 +837,7 @@ def test_review2_card_and_the_submitted_step_write_the_records(real_world):
     assert "gigflow fill " + w.app_id in client.get(f"/job/{w.app_id}").text
     review2_for(w)
     html = client.get(f"/job/{w.app_id}").text
-    assert "Review 2: the filled form" in html and "1 filled, 1 differ" in html and "I agree to the privacy policy" in html
+    assert "Check the filled form" in html and "1 filled, 1 differ" in html and "I agree to the privacy policy" in html
     assert "reCAPTCHA" in html and "Submit application" in html and f'src="/job/{w.app_id}/r2/1.png"' in html
     assert client.get(f"/job/{w.app_id}/r2/1.png").status_code == 200
     assert client.get(f"/job/{w.app_id}/r2/2.png").status_code == 404
@@ -828,7 +864,7 @@ def test_a_dry_run_review2_cannot_be_recorded(real_world):
     client = approved_job(w)
     review2_for(w, dry_run=True)
     html = client.get(f"/job/{w.app_id}").text
-    assert "dry run" in html and f'action="/job/{w.app_id}/submitted"' not in html
+    assert "practice run" in html and f'action="/job/{w.app_id}/submitted"' not in html
     client.post(f"/job/{w.app_id}/submitted")
     assert "Not recorded: This Review 2 is a dry run" in client.get(f"/job/{w.app_id}").text
     assert sql_stage(w) == "pdf approved"

@@ -39,6 +39,49 @@
     });
   }
 
+  // Answer editors: long ones grow with their text; a counter "112 / 500" turns red past the limit.
+  function grow(box) {
+    box.style.height = "auto";
+    box.style.height = (box.scrollHeight + 2) + "px";
+  }
+  document.querySelectorAll("[data-editor]").forEach(function (box) {
+    var counter = document.querySelector('[data-counter="' + box.getAttribute("data-editor") + '"]');
+    var limit = parseInt(box.getAttribute("data-limit"), 10) || 0;
+    box.addEventListener("input", function () {
+      if (box.hasAttribute("data-grow")) grow(box);
+      if (counter && limit) {
+        counter.textContent = box.value.length + " / " + limit;
+        counter.classList.toggle("over", box.value.length > limit);
+      }
+    });
+  });
+  document.querySelectorAll("details.edit").forEach(function (d) {
+    d.addEventListener("toggle", function () {
+      var box = d.querySelector("[data-grow]");
+      if (d.open && box) grow(box);
+    });
+    var box = d.querySelector("[data-grow]");
+    if (d.open && box) grow(box);
+  });
+
+  // Arriving from a "Write the answer" link (or a link with #answer-N): open that editor and put the cursor in it.
+  function openFromHash() {
+    var m = /^#answer-(\d+)$/.exec(window.location.hash);
+    if (!m) return;
+    var article = document.getElementById("answer-" + m[1]);
+    var details = article && article.querySelector("details.edit");
+    if (!details) return;
+    details.open = true;
+    var box = details.querySelector("[data-editor]");
+    if (box) {
+      if (box.hasAttribute("data-grow")) grow(box);
+      box.focus({ preventScroll: true });
+      article.scrollIntoView({ block: "start" });
+    }
+  }
+  window.addEventListener("hashchange", openFromHash);
+  openFromHash();
+
   // Answers typed but not saved: each answer is its own form, so its text would be lost on approve or on leaving.
   function unsaved() {
     var out = [];

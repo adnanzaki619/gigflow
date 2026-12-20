@@ -140,6 +140,13 @@ def source_pills(codes: list[str] | tuple[str, ...]) -> list[dict[str, str]]:
     return [{"label": label, "codes": ", ".join(ids)} for label, ids in pills.items()]
 
 
+def flag_text(flag: str) -> str:
+    """A flag with its shouting label in plain case: "CONFIRM: check the number" becomes "Confirm: check the number"."""
+    text = str(flag or "")
+    m = re.match(r"([A-Z][A-Z ]+):", text)
+    return text[:m.end(1)].capitalize() + text[m.end(1):] if m else text
+
+
 # --- the build and the checks ----------------------------------------------------------------------
 
 def _first_int(value: Any) -> int | None:

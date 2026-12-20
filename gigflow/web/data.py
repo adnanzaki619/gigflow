@@ -121,42 +121,61 @@ def load_review2(data_dir: Path | None, app_id: str) -> dict[str, Any] | None:
     return r
 
 
-def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: Path | None = None) -> dict[str, Any] | None:
-    """The Review 1 package with the live stage of the job, or None when the job has no package yet."""
+def load_card(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, data_dir: Path | None = None) -> dict[str, Any]:
+    """Everything the job page shows: the facts of the job (database), its Review 1 package if there is one
+    (`has_package`), where it stands (`status`) and what it asks of him (`needs`)."""
     folder = job_folder(jobs_dir, app_id)
     row = conn.execute(
-        "SELECT a.stage, a.result, a.next_action, a.pdf_approved_on, COALESCE(p.company, '') AS company, "
-        "COALESCE(p.title, '') AS title FROM applications a LEFT JOIN postings p ON p.id = a.posting_id "
+        "SELECT a.stage, a.result, a.next_action, a.pdf_approved_on, a.fit, a.variant, "
+        "COALESCE(p.company, '') AS company, COALESCE(p.title, '') AS title, COALESCE(p.location, '') AS location, "
+        "COALESCE(p.url, '') AS url FROM applications a LEFT JOIN postings p ON p.id = a.posting_id "
         "WHERE a.id = ?", (app_id,)).fetchone()
     if row is None:
         raise DataError("The job is not in the database.")
     card = _load(folder / "review1.json")
-    if card:
+    card["has_package"] = bool(card.get("job"))
+    if card["has_package"]:
         card["keywords"] = keywords.for_package(card, folder)
     card["live_stage"] = row["stage"]
     card["pdf_approved_on"] = row["pdf_approved_on"]
     card["skipped"] = row["stage"] == SKIP_STAGE and row["result"] == SKIP_RESULT
+    card["result"] = row["result"] or ""
     card["needs_text"] = row["stage"] == "intake" and row["next_action"] == NEXT_TEXT
     card["retry_command"] = f"gigflow retry {app_id}" if card["needs_text"] else ""
-    card["company"] = card.get("company") or row["company"]
-    card["title"] = card.get("title") or row["title"]
-    card["has_package"] = bool(card.get("job"))
-    card["link"] = safe_link(str(card.get("link", "")))
+    # The header comes from the database when the package does not say it (no package yet, or an old one).
+    for key, column in (("company", "company"), ("title", "title"), ("location", "location"), ("fit", "fit"),
+                        ("variant", "variant"), ("link", "url")):
+        card[key] = card.get(key) or row[column] or ""
+    card["link"] = safe_link(str(card["link"]))
+    card["fit_tone"] = view.FIT_TONES.get(card["fit"], "neutral")
     card["open"] = card["has_package"] and row["stage"] == REVIEW_STAGE and card.get("eligible") is not False
+    card["skippable"] = row["stage"] in SKIPPABLE
     build = card.get("build") if isinstance(card.get("build"), dict) else None
     card["build"] = build
     adds = set(build.get("changes_that_add_lines", [])) if build else set()
-    for c in card.get("changes", []):
+    card.setdefault("changes", [])
+    card.setdefault("answers", [])
+    for c in card["changes"]:
         c["adds_line"] = c.get("n") in adds
     proposal = _load(folder / "proposal.json")
     card["approved_changes"] = proposal.get("approved_changes") if proposal.get("approved") else None
     card["skipped_changes"] = proposal.get("skipped_changes", []) if proposal.get("approved") else []
     card["approved_on"] = proposal.get("approved_on", "")
-    for a in card.get("answers", []):
-        a["editable"] = card["open"] and a.get("kind") != "file" and not str(a.get("answer", "")).startswith(
-            review.FILE_ANSWER)
-    card["open_answers"] = open_answers(card)
+    card["open_answers"] = open_answers(card) if card["has_package"] else []
+    open_numbers = {a["n"] for a in card["open_answers"]}
+    for a in card["answers"]:
+        a["is_file"] = a.get("kind") == "file" or str(a.get("answer", "")).startswith(review.FILE_ANSWER)
+        a["editable"] = card["open"] and not a["is_file"]
+        text = str(a.get("answer", ""))
+        a["long"] = a.get("kind") in ("long", "textarea") or int(a.get("limit") or 0) > 200 or "\n" in text \
+            or len(text) > 80
+        a["start_open"] = a["editable"] and a.get("n") in open_numbers and not text.strip()
     card["review2"] = load_review2(data_dir, app_id)
+    card["status"] = view.status(row["stage"], skipped=card["skipped"], has_package=card["has_package"],
+                                 eligible=card.get("eligible"), needs_text=card["needs_text"], review2=card["review2"],
+                                 changes=len(card["changes"]), open_answers=len(card["open_answers"]),
+                                 result=card["result"])
+    card["needs"] = view.needs_list(card) if card["open"] else []
     card["files"] = {
         "preview_page": newest(folder / review.PREVIEW, "page-*.png") is not None,
         "preview_pdf": newest(folder / review.PREVIEW, "*.pdf") is not None,
@@ -239,7 +258,7 @@ def edit_answer(conn: sqlite3.Connection, jobs_dir: Path, app_id: str, n: int, t
     folder = job_folder(jobs_dir, app_id)
     row = conn.execute("SELECT stage FROM applications WHERE id = ?", (app_id,)).fetchone()
     if row is None or row["stage"] != REVIEW_STAGE:
-        raise DataError("Answers can be edited only while the job waits for Review 1.")
+        raise DataError("Answers can be edited only while the changes wait for your review.")
     answers_path, review_path = folder / "answers.json", folder / "review1.json"
     answers, package = _load(answers_path), _load(review_path)
     if not answers.get("fields") or not package.get("answers"):
