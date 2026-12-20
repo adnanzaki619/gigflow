@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{% block title %}GigFlow{% endblock %}</title>
-<meta name="theme-color" content="#1d4ed8">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f9f9f9" media="(prefers-color-scheme: light)" data-system="#f9f9f9">
+<meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)" data-system="#111111">
+<script src="/static/theme-init.js"></script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="GigFlow">
@@ -17,7 +20,16 @@
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-<header class="top"><a class="brand" href="/">GigFlow</a>{% block top %}{% endblock %}</header>
+<header class="top"><a class="brand" href="/">GigFlow</a>
+  <div class="top-right">{% block top %}{% endblock %}
+    <fieldset class="theme" data-theme-switch hidden>
+      <legend class="visually-hidden">Theme</legend>
+      <label title="Follow the system"><input type="radio" name="theme" value="system"><span class="ico ico-system" aria-hidden="true"></span><span class="visually-hidden" data-system-label>System</span></label>
+      <label title="Light"><input type="radio" name="theme" value="light"><span class="ico ico-light" aria-hidden="true"></span><span class="visually-hidden">Light</span></label>
+      <label title="Dark"><input type="radio" name="theme" value="dark"><span class="ico ico-dark" aria-hidden="true"></span><span class="visually-hidden">Dark</span></label>
+    </fieldset>
+  </div>
+</header>
 <main>
 {% block body %}{% endblock %}
 </main>

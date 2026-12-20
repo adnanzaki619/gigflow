@@ -2,6 +2,40 @@
 (function () {
   "use strict";
 
+  // The theme switch: System (nothing stored), Light or Dark. theme-init.js has applied a stored choice already.
+  var themeSwitch = document.querySelector("[data-theme-switch]");
+  if (themeSwitch) {
+    var dark = window.matchMedia("(prefers-color-scheme: dark)");
+    var systemLabel = themeSwitch.querySelector("[data-system-label]");
+    var colours = { light: "#f9f9f9", dark: "#111111" };
+    var stored = function () {
+      try { return window.localStorage.getItem("theme"); } catch (e) { return null; }
+    };
+    var apply = function (theme) {
+      var root = document.documentElement;
+      if (theme === "light" || theme === "dark") root.setAttribute("data-theme", theme);
+      else root.removeAttribute("data-theme");
+      document.querySelectorAll('meta[name="theme-color"]').forEach(function (meta) {
+        meta.setAttribute("content", colours[theme] || meta.getAttribute("data-system"));
+      });
+      var value = theme === "light" || theme === "dark" ? theme : "system";
+      themeSwitch.querySelectorAll("input").forEach(function (input) { input.checked = input.value === value; });
+      if (systemLabel) systemLabel.textContent = "System (" + (dark.matches ? "dark" : "light") + ")";
+    };
+    themeSwitch.hidden = false;
+    apply(stored());
+    themeSwitch.addEventListener("change", function (event) {
+      var value = event.target.value;
+      try {
+        if (value === "light" || value === "dark") window.localStorage.setItem("theme", value);
+        else window.localStorage.removeItem("theme");
+      } catch (e) { /* private mode: the choice lasts for this page only */ }
+      apply(value);
+    });
+    window.addEventListener("storage", function (event) { if (event.key === "theme") apply(event.newValue); });
+    if (dark.addEventListener) dark.addEventListener("change", function () { apply(stored()); });
+  }
+
   // The approve button says what it will do: "Approve 2 changes", "Approve 1 of 2 changes", "Approve without changes".
   var approve = document.getElementById("approve-button");
   function boxes() { return document.querySelectorAll('input[name="change"]'); }
@@ -129,7 +163,7 @@
             note.className = "bar-busy";
             bar.insertAdjacentElement("afterbegin", note);
           } else {
-            note.className = "flash info";
+            note.className = "callout info";
             form.insertAdjacentElement("beforebegin", note);
           }
         }

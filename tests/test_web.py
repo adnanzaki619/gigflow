@@ -993,3 +993,19 @@ def test_pages_meet_the_phone_and_accessibility_basics(world):
         assert "min-height: 44px" in block, rule
     assert ".job:focus-visible" in css and ".chip:focus-visible" in css
 
+
+
+def test_theme_switch_is_applied_before_the_page_is_drawn(client):
+    html = client.get("/").text
+    head = html[:html.index("</head>")]
+    assert '<script src="/static/theme-init.js"></script>' in head  # blocking: no defer, no flash of the wrong theme
+    assert head.index('name="theme-color"') < head.index("theme-init.js") < head.index("style.css")
+    assert '<meta name="color-scheme" content="light dark">' in head
+    assert 'media="(prefers-color-scheme: dark)"' in head and "#1d4ed8" not in head
+    assert '<fieldset class="theme" data-theme-switch hidden>' in html  # shown by the script, useless without it
+    for value, name in (("system", "System"), ("light", "Light"), ("dark", "Dark")):
+        assert f'<input type="radio" name="theme" value="{value}">' in html and f">{name}</span>" in html
+    init = client.get("/static/theme-init.js").text
+    assert "localStorage" in init and "data-theme" in init and "theme-color" in init
+    js = client.get("/static/app.js").text
+    assert 'removeItem("theme")' in js and '"storage"' in js and "prefers-color-scheme: dark" in js
