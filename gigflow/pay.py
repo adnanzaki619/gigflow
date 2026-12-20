@@ -16,7 +16,7 @@ from dataclasses import dataclass
 HOURS_PER_YEAR = 2080  # 40 hours x 52 weeks, only to sort an hourly range among yearly ones
 
 _SPACES = re.compile(r"[    ]")
-_CUR = r"(?:CA\$|C\$|CAD|US\$|USD|£|GBP|€|EUR|\$)"
+_CUR = r"(?:CA\$|C\$|CAD ?\$?|US\$|USD ?\$?|£|GBP|€|EUR|\$)"
 # A grouped amount (120,000 / 120 000 / 120.000, optional cents), an amount in thousands (120K, 120.5k), or a plain one.
 _AMT = r"(?:\d{1,3}(?:[,. ]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d{1,4}(?:[.,]\d+)?\s?[kK]\b|\d{1,7}(?:[.,]\d{1,2})?(?![\d,]))"
 _NOT_AFTER = r"(?!\s?(?:[mMbB]illion|[mMbB]n?\b|%|\+?\s?years?\b|\+?\s?ans?\b))"
@@ -71,6 +71,12 @@ def _amount(text: str) -> tuple[float, bool]:
     return float(t.replace(",", ".")), False
 
 
+def _mark(token: str) -> str:
+    """'CAD $' / 'CAD$' -> 'CAD'; other marks as written."""
+    t = re.sub(r"\s", "", token)
+    return t[:3] if t in ("CAD$", "USD$") else t
+
+
 def _period(before: str, after: str) -> str:
     """"year", "hour", "other" (month, week, day), "" (not stated) or "both" (ambiguous)."""
     for window in (after, before):
@@ -87,7 +93,7 @@ def ranges(text: str) -> list[PayRange]:
     text = _SPACES.sub(" ", text or "")
     out: list[PayRange] = []
     for m in RANGE.finditer(text):
-        marks = {MARKS[c] for c in (m.group("c1"), m.group("c2"), m.group("c3"), m.group("c4")) if c}
+        marks = {MARKS[_mark(c)] for c in (m.group("c1"), m.group("c2"), m.group("c3"), m.group("c4")) if c}
         if not marks:
             continue  # "3-5 years", "100-200 people": no currency, no pay
         specific = marks - {"$"}

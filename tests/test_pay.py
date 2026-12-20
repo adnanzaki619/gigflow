@@ -16,6 +16,8 @@ from gigflow.pay import PayRange
     ("Range: $120,000 to $145,000 CAD annually.", "", PayRange("CAD", 120000, 145000, "year")),
     ("between USD 140,000 and 160,000 per year", "", PayRange("USD", 140000, 160000, "year")),
     ("CA$131,800 - CA$150,000 plus equity", "United States", PayRange("CAD", 131800, 150000, "year")),
+    ("CAD $120,000 - $145,000", "United States", PayRange("CAD", 120000, 145000, "year")),
+    ("USD $150,000 \u2013 USD $180,000", "Canada", PayRange("USD", 150000, 180000, "year")),
     # French Canadian: spaces (also no-break spaces) as thousands separators, the sign after the amount
     ("Salaire : 120 000 $ à 145 000 $ par année", "Canada", PayRange("CAD", 120000, 145000, "year")),
     ("Salaire : 120 000 $ à 145 000 $", "Canada", PayRange("CAD", 120000, 145000, "year")),
