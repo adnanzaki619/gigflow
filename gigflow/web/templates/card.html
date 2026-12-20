@@ -64,7 +64,7 @@
 {% endif %}
 {% if c.review2 %}{% set r = c.review2 %}
 <section class="panel {{ 'need' if not r.submitted else '' }}" id="review2">
-  <h2>Review 2: the filled form{% if r.dry_run %} <span class="pill warn">dry run</span>{% endif %}{% if r.submitted %} <span class="pill fit-high">sent {{ r.submitted_on }}</span>{% endif %}</h2>
+  <h2>Review 2: the filled form{% if r.dry_run %} <span class="pill blocked">dry run</span>{% endif %}{% if r.submitted %} <span class="pill fit-high">sent {{ r.submitted_on }}</span>{% endif %}</h2>
   <p>Filled {{ r.made_on }} on the {{ r.board }} form: {{ r.counts.filled }} filled, {{ r.counts.mismatch }} differ, {{ r.counts.stopped }} left for you, {{ r.counts.left }} empty by decision. The agent never clicks Submit.</p>
   {% if r.url %}<p class="muted">Form: <a href="{{ r.url if r.url.startswith('https://') else '#' }}" target="_blank" rel="noopener noreferrer">open</a></p>{% endif %}
   {% if r.files %}<h3>Attach yourself</h3><ul>{% for f in r.files %}<li>{{ f.label }}: <code>{{ f.why }}</code></li>{% endfor %}</ul>{% endif %}
@@ -177,7 +177,7 @@
     {% if ch.keyword %}<div class="line"><span class="label">Serves</span> {{ ch.keyword }}</div>{% endif %}
     {% if ch.why %}<div class="line"><span class="label">Why</span> {{ ch.why }}</div>{% endif %}
     <div class="line"><span class="label">Sources</span>
-      {% for s in ch.sources %}<span class="pill src">{{ s }}</span>{% else %}<span class="pill warn">none</span>{% endfor %}
+      {% for s in ch.sources %}<span class="pill src">{{ s }}</span>{% else %}<span class="pill blocked">none</span>{% endfor %}
     </div>
     {% for f in ch.flags %}<div class="flag">CHECK: {{ f }}</div>{% endfor %}
     {% if ch.adds_line %}<div class="flag">ADDS A LINE: this change makes the page too long.</div>{% endif %}

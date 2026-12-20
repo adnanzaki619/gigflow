@@ -791,3 +791,20 @@ def test_a_dry_run_review2_cannot_be_recorded(real_world):
     client.post(f"/job/{w.app_id}/submitted")
     assert "Not recorded: This Review 2 is a dry run" in client.get(f"/job/{w.app_id}").text
     assert sql_stage(w) == "pdf approved"
+
+
+def test_style_colours_come_from_tokens_defined_for_both_themes():
+    css = (Path(__file__).resolve().parent.parent / "gigflow" / "web" / "static" / "style.css").read_text(encoding="utf-8")
+    light, rest = css.split("@media (prefers-color-scheme: dark)", 1)
+    dark, rules = rest.split("* { box-sizing", 1)
+    defined_light = set(re.findall(r"--([\w-]+):", light))
+    defined_dark = set(re.findall(r"--([\w-]+):", dark))
+    used = set(re.findall(r"var\(--([\w-]+)\)", rules))
+    assert used <= defined_light, used - defined_light
+    colours = {u for u in used if not u.startswith("fs-")}
+    assert colours <= defined_dark, colours - defined_dark
+    for status in ("ok", "attention", "blocked", "neutral"):
+        assert {status, status + "-bg"} <= defined_light & defined_dark
+    hard = [c for c in re.findall(r"#[0-9a-fA-F]{3,6}\b", rules)]
+    assert hard == ["#fff"], hard  # only the white behind a picture of a resume page
+    assert re.search(r"(?m)^h3 \{", rules) and ".pill.warn" not in rules
