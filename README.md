@@ -182,7 +182,8 @@ Windows: "Edit environment variables for your account", so that the key is in no
 - **What is sent:** only the text shown above the "Create audio" button, only when you press it, at most 700
   characters. By default that is counts and general words: no company, role, person, link or note. ElevenLabs may
   train on inputs unless you turn off "Improve the models for everyone" in your account, which is why names are off.
-- **What it costs:** one request per new text. The MP3 is kept in the data folder (the newest 20), so the same
+- **What it costs:** one request per new text. A 305-character briefing used about 122 credits with the default model
+  (measured on the Free plan, December 2026). The MP3 is kept in the data folder (the newest 20), so the same
   text is never bought twice, and a request that timed out is not repeated by itself.
 - **Free plan terms:** non-commercial use only, and audio you publish needs "elevenlabs.io" in its title. This
   repository holds no generated audio.

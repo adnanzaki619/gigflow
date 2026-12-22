@@ -12,7 +12,7 @@ One entry per finished milestone, newest first.
   redirect, saved in the data folder by a hash of text, voice, model and format, plain messages for its errors, and
   the key in no page, log or file. Play, pause and replay work by keyboard; nothing plays by itself. Settings are
   environment variables only (`ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`); without them the written briefing stays,
-  and `doctor` lists `elevenlabs` as OPTIONAL. Tested against a fake of the API, not yet against the live service.
+  and `doctor` lists `elevenlabs` as OPTIONAL. Tested against a fake of the API, and live on the Free plan with a Voice Design voice.
 - Command line and first run. **`gigflow init`** makes a working setup: the data folder with a copy of the sample
   profile, an empty blocklist and the database, a workspace with the made-up sample kit (only when the folder is new
   or empty) and `~/.gigflow.toml` (a key the file already sets to another folder is kept unless `--force`; other
