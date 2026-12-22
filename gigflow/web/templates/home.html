@@ -1,6 +1,7 @@
 {% extends "base.html" %}
-{% from "macros.html" import command %}
+{% from "macros.html" import command, briefing_panel %}
 {% block title %}GigFlow: queue{% endblock %}
+{% block head %}{% if briefing and briefing.state == 'working' %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
 {% block body %}
 <h1 class="visually-hidden">Job queue</h1>
 {% if not total %}
@@ -12,6 +13,7 @@
   <p>{{ command('gigflow intake <url>') }}</p>
   <p class="meta">Then <code>gigflow prepare &lt;id&gt;</code> makes the package that you review here.</p>
 </section>
+{% if briefing %}{{ briefing_panel(briefing) }}{% endif %}
 {% else %}
 <section class="panel hero {{ 'attention' if needs_count else '' }}">
   <div class="big">{{ needs_count }}</div>
@@ -21,6 +23,7 @@
     <div class="meta">{{ active }} job{{ '' if active == 1 else 's' }} in the queue{{ ', %d archived'|format(archived) if archived }}</div>
   </div>
 </section>
+{% if briefing %}{{ briefing_panel(briefing) }}{% endif %}
 
 {% if all_groups|length > 1 %}
 <nav class="chips" aria-label="Show">

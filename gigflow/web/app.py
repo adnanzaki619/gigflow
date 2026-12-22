@@ -6,6 +6,9 @@ to `create_app`), the same code as `gigflow approve`. Nothing here opens a brows
 
 The Leads tab lists what `gigflow discover` found; "Prepare this one" runs intake and the package in a background
 thread (prepare.py), one run at a time, after a page that says it makes model calls.
+
+The queue page opens with a short written briefing (briefing.py). Its audio is optional: showing a page never calls the
+speech service, "Create audio" does, once, with the text that was on the page (speech.py).
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .. import db, fill, records, review
+from .. import briefing, db, fill, records, review, speech
 from ..build import Runner
 from ..fit import FitError
 from . import auth, data, icons, leads, prepare, view
@@ -62,6 +65,9 @@ class Dashboard:
     lock: threading.Lock = field(default_factory=threading.Lock)
     prep: prepare.PrepRun | None = None      # the last background prepare (one at a time)
     prep_lock: threading.Lock = field(default_factory=threading.Lock)
+    speech: speech.Settings = field(default_factory=speech.Settings)  # the audio of the briefing; default: off
+    speech_lock: threading.Lock = field(default_factory=threading.Lock)  # held while audio is made: one at a time
+    speech_note: dict[str, str] | None = None  # why the last "Create audio" made none, for its text
 
     def __post_init__(self) -> None:
         self.root = Path(self.root)
@@ -230,17 +236,73 @@ def create_app(dash: Dashboard, *, allowed_hosts: list[str] | None = None) -> Fa
         conn = dash.conn()
         try:
             jobs = data.list_jobs(conn, dash.jobs_dir, dash.data_dir)
+            facts = briefing.from_jobs(jobs, leads.new_matches(conn))
         finally:
             conn.close()
         groups = data.queue_groups(jobs)
         show = show if show in {g["key"] for g in groups} else ""
+        panel = briefing_panel(facts) if not show and (jobs or facts.high or facts.medium) else None
         return page(request, "home.html", {
             "groups": [g for g in groups if g["key"] == show] if show else groups, "all_groups": groups,
             "show": show, "total": len(jobs),
             "needs_count": sum(1 for j in jobs if j["group"] == "needs"),
             "archived": sum(1 for j in jobs if j["group"] == "archived"),
-            "tab": "queue", "leads_total": leads_count(),
+            "tab": "queue", "leads_total": leads_count(), "briefing": panel,
         })
+
+    # --- the briefing ----------------------------------------------------------------------------------
+
+    def briefing_panel(facts: briefing.Facts) -> dict[str, Any]:
+        """The briefing as the page shows it. `state`: off (no key or voice), working, play (the audio of this text is
+        there) or ready (it can be made). Reads files only."""
+        panel: dict[str, Any] = {"lines": briefing.written(facts), "state": "off", "note": None,
+                                 "problem": dash.speech.problem}
+        if not dash.speech.ready:
+            return panel
+        text = briefing.spoken(facts, companies=dash.speech.companies)
+        name = speech.audio_name(dash.speech, text)
+        working = dash.speech_lock.locked()  # before the look at the files: audio made in between is found
+        made = speech.find(dash.data_dir, name) is not None
+        panel.update(text=text, name=name, companies=dash.speech.companies,
+                     state="play" if made else "working" if working else "ready")
+        if dash.speech_note and dash.speech_note["name"] == name and panel["state"] != "working":
+            panel["note"] = dash.speech_note
+        return panel
+
+    @app.post("/briefing/audio")
+    def create_audio(version: str = Form("")):
+        """Make the audio of the text that was on the page. A second click or tab does not start a second request."""
+        back = RedirectResponse("/#briefing", status_code=303)
+        if not dash.speech.ready or not dash.speech_lock.acquire(blocking=False):
+            return back  # the page says what is missing, or that the audio is being made
+        try:
+            conn = dash.conn()
+            try:
+                facts = briefing.collect(conn, dash.jobs_dir, dash.data_dir)
+            finally:
+                conn.close()
+            text = briefing.spoken(facts, companies=dash.speech.companies)
+            name = speech.audio_name(dash.speech, text)
+            if version != name:  # only a text he has seen is sent
+                dash.speech_note = {"name": name, "kind": "warn", "heading": "Nothing was sent",
+                                    "text": "The briefing changed since the page loaded. Check the new text, then "
+                                            "create the audio."}
+                return back
+            dash.speech_note = None
+            try:
+                speech.create(dash.speech, text, dash.data_dir)
+            except speech.SpeechError as e:
+                dash.speech_note = {"name": name, "kind": "error", "heading": "No audio", "text": str(e)}
+            return back
+        finally:
+            dash.speech_lock.release()
+
+    @app.get("/briefing/audio/{name}.mp3")
+    def briefing_audio(name: str):
+        path = speech.find(dash.data_dir, name)
+        if path is None:
+            raise HTTPException(404, "This audio is not there any more. Create it again on the queue page.")
+        return FileResponse(path, media_type="audio/mpeg", headers={"Cache-Control": "private, no-cache"})
 
     # --- leads ---------------------------------------------------------------------------------------
 

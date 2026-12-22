@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__, config, db, intake, ui
+from . import __version__, config, db, intake, speech, ui
 from .brain import find_claude_cli
 from .config import REPO_ROOT, SAMPLE_PROFILE, ConfigError, load_settings
 from .profile import ProfileError, load_profile
@@ -218,6 +218,10 @@ def checks() -> tuple[list[Check], str, bool]:
     pw = importlib.util.find_spec("playwright") is not None
     out.append(Check("OK" if pw else "OPTIONAL", "playwright", "installed" if pw else "not installed",
                      "" if pw else 'fill needs it: pip install -e ".[fill]"'))
+    voice = speech.load()
+    out.append(Check("OK" if voice.ready else "OPTIONAL", "elevenlabs", voice.problem or f"key and voice set, {voice.model}",
+                     "company names are in the audio" if voice.ready and voice.companies else
+                     "" if voice.ready else "only the audio of the dashboard briefing needs it"))
     ready = not any(c.status == "MISSING" for c in out)
     if ws is None and s.source == "env":
         nxt = "Next: set GIGFLOW_WORKSPACE too. An environment data folder disables file settings."

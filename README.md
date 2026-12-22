@@ -132,7 +132,7 @@ the profile's contact details. Restore any lost blocklist before using `init` ag
 
 ```powershell
 .venv\Scripts\python -m pip install -e ".[dev]"
-.venv\Scripts\python -m pytest -q             # 814 tests, no network, no model
+.venv\Scripts\python -m pytest -q             # 932 tests, no network, no model
 .venv\Scripts\gigflow eval --suite all --verbose
 ```
 
@@ -161,9 +161,35 @@ The keyword table on the job page compares the posting with the base resume befo
 is raised before you approve changes. It folds to one line ("4 of 7 on your resume · 1 to confirm"); a keyword to
 confirm also shows under Needs you.
 
+### Spoken briefing (optional)
+
+The queue page opens with a short briefing: follow-ups due or overdue, what waits for your check, interviews, and the
+new high and medium fit matches of the latest discover run. It is a fixed template over the same rows as the queue, so
+the numbers agree and no model is called. It says "in the interview stage" and never a date, because GigFlow does not
+store when an interview is.
+
+With an [ElevenLabs](https://elevenlabs.io) key you can also listen to it. Set these as environment variables (on
+Windows: "Edit environment variables for your account", so that the key is in no file or shell history) and start
+`gigflow serve` again; `gigflow doctor` says whether they are found.
+
+| Variable | |
+| --- | --- |
+| `ELEVENLABS_API_KEY` | A key limited to Text to Speech, with a credit limit, is enough. |
+| `ELEVENLABS_VOICE_ID` | Required, no default: the Free plan cannot use Voice Library voices through the API, and the old default voices end on 2026-12-31. Make a voice of your own with Voice Design and copy its id. |
+| `ELEVENLABS_MODEL_ID` | Optional. Default `eleven_flash_v2_5`. |
+| `GIGFLOW_BRIEFING_NAMES=1` | Optional. Puts company names in the audio. |
+
+- **What is sent:** only the text shown above the "Create audio" button, only when you press it, at most 700
+  characters. By default that is counts and general words: no company, role, person, link or note. ElevenLabs may
+  train on inputs unless you turn off "Improve the models for everyone" in your account, which is why names are off.
+- **What it costs:** one request per new text. The MP3 is kept in the data folder (the newest 20), so the same
+  text is never bought twice, and a request that timed out is not repeated by itself.
+- **Free plan terms:** non-commercial use only, and audio you publish needs "elevenlabs.io" in its title. This
+  repository holds no generated audio.
+
 ## Testing
 
-- **814 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
+- **932 tests** (`pytest -q`). None touch the network; the model is always a stub. One browser
   test runs only where Chrome and Playwright are installed.
 - **CI** (GitHub Actions, Windows, Python 3.12 and 3.13): the tests, then the public eval suites, which fail the
   build when a threshold in `examples/eval-sample/eval.json` is missed.
@@ -204,11 +230,11 @@ packages, one with three faults planted on purpose. Output of `gigflow eval --da
 ## Layout
 
 ```
-gigflow/     the package: cli, sources, discover, pay, liveness, fit, rag, propose, formanswers, fieldmap, review, fill, workdayfill, formscan, mcpserver, web/, evals/
+gigflow/     the package: cli, sources, discover, pay, liveness, fit, rag, propose, formanswers, fieldmap, review, fill, workdayfill, formscan, mcpserver, briefing, speech, web/, evals/
 examples/    sample profile, sample discovery file, the made-up eval set
 docs/        README images
 hooks/       git hooks of the privacy guard
-tests/       814 tests
+tests/       932 tests
 ```
 
 The project was called job-agent before; the old command, settings and database names still work as aliases.

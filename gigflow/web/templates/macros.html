@@ -28,3 +28,44 @@
 </div>
 {% endif %}
 {%- endmacro %}
+
+{# The daily briefing: the written lines, then its audio (off, ready to make, being made, or ready to play). The
+   Create audio button sits under the exact text it sends, so it is never pressed without that text in view. The page
+   script turns the player into Play and Replay buttons; without it the browser's own controls stay. #}
+{% macro briefing_panel(b) -%}
+<section class="panel briefing" id="briefing" aria-labelledby="h-briefing">
+  <h2 id="h-briefing">Daily briefing</h2>
+  <ul class="brief">{% for line in b.lines %}<li>{{ line }}</li>{% endfor %}</ul>
+  {% if b.note %}
+  <div class="callout compact {{ b.note.kind }}" role="status"><strong>{{ b.note.heading }}</strong><div>{{ b.note.text }}</div></div>
+  {% endif %}
+  {% if b.state == 'off' %}
+  <p class="meta">Audio is off: {{ b.problem }}. The README says how to set it up (Spoken briefing).</p>
+  {% elif b.state == 'working' %}
+  <div class="callout compact info" role="status"><strong>Creating the audio</strong>
+    <div>This page looks again every few seconds. <a href="/">Look now</a></div></div>
+  {% else %}
+  {% if b.state == 'play' %}
+  <div class="player" data-player>
+    <audio controls preload="metadata" src="/briefing/audio/{{ b.name }}.mp3" aria-label="Daily briefing"></audio>
+    <button type="button" class="btn primary" data-play hidden><span class="ico ico-play" aria-hidden="true"></span><span data-play-label>Play</span></button>
+    <button type="button" class="btn" data-replay hidden><span class="ico ico-replay" aria-hidden="true"></span>Replay</button>
+    <span class="meta" data-time></span>
+    <span class="meta" role="status" data-player-note></span>
+  </div>
+  {% endif %}
+  <details class="sub"{{ ' open' if b.note }}>
+    <summary>{{ 'Listen to it' if b.state == 'ready' else 'What was sent to ElevenLabs' }}
+      <span class="summary-note">{{ b.text|length }} characters, {{ 'with company names' if b.companies else 'no names' }}</span></summary>
+    {% if b.state == 'ready' %}<p class="meta">ElevenLabs gets exactly this text:</p>{% endif %}
+    <p class="block before">{{ b.text }}</p>
+    {% if b.state == 'ready' %}
+    <form method="post" action="/briefing/audio" data-busy="Creating the audio. This takes a few seconds.">
+      <input type="hidden" name="version" value="{{ b.name }}">
+      <button class="btn">Create audio</button> <span class="meta">{{ b.text|length }} characters</span>
+    </form>
+    {% endif %}
+  </details>
+  {% endif %}
+</section>
+{%- endmacro %}

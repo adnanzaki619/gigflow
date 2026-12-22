@@ -291,3 +291,16 @@ details.sub[open] { padding-bottom: var(--s-2); }
 .history { list-style: none; margin: 0; padding: 0; }
 .history li { padding: var(--s-1) 0; }
 .history .meta { display: inline-block; min-width: 4.5em; }
+
+/* --- the daily briefing --------------------------------------------------------------------------------- */
+.brief { list-style: none; margin: 0 0 var(--s-3); padding: 0; }
+.brief li { padding: 2px 0; overflow-wrap: anywhere; }
+.briefing .sub .meta { margin-bottom: 0; }
+.briefing form .meta { margin-left: var(--s-1); }
+.player { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); margin: var(--s-3) 0; }
+.player .btn { margin: 0; gap: var(--s-2); }
+.player [hidden] { display: none; }
+.player audio[controls] { width: 100%; }
+.ico-play { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 4.5v15l12-7.5z'/%3E%3C/svg%3E"); }
+.ico-pause { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 5v14M16 5v14'/%3E%3C/svg%3E"); }
+.ico-replay { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 12a8 8 0 1 0 2.6-5.9'/%3E%3Cpath d='M4 4v5h5'/%3E%3C/svg%3E"); }

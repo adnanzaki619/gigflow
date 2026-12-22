@@ -73,6 +73,55 @@
     });
   }
 
+  // The tab that pressed "Create audio" gets the focus on Play when the page is back.
+  var asked = false;
+  try {
+    asked = window.sessionStorage.getItem("briefing-asked") === "1";
+    window.sessionStorage.removeItem("briefing-asked");
+  } catch (e) { /* private mode: no focus move */ }
+  document.querySelectorAll('form[action="/briefing/audio"]').forEach(function (form) {
+    form.addEventListener("submit", function () {
+      try { window.sessionStorage.setItem("briefing-asked", "1"); } catch (e) { /* as above */ }
+    });
+  });
+
+  // The briefing player: Play or Pause, Replay and the time, instead of the browser's own controls. Never plays by itself.
+  document.querySelectorAll("[data-player]").forEach(function (player) {
+    var audio = player.querySelector("audio");
+    var play = player.querySelector("[data-play]");
+    var replay = player.querySelector("[data-replay]");
+    var icon = play.querySelector(".ico");
+    var time = player.querySelector("[data-time]");
+    var note = player.querySelector("[data-player-note]");
+    function clock(s) { return Math.floor(s / 60) + ":" + ("0" + Math.floor(s % 60)).slice(-2); }
+    function show() {
+      var on = !audio.paused && !audio.ended;
+      play.querySelector("[data-play-label]").textContent = on ? "Pause" : "Play";
+      icon.classList.toggle("ico-pause", on);
+      icon.classList.toggle("ico-play", !on);
+      if (isFinite(audio.duration)) time.textContent = clock(audio.currentTime) + " / " + clock(audio.duration);
+    }
+    function failed() { note.textContent = "The audio cannot be played. Load the page again."; }
+    function start() {
+      note.textContent = "";
+      var started = audio.play();
+      if (started) started.catch(function (e) { if (e.name !== "AbortError") failed(); });  // AbortError: paused at once
+    }
+    audio.removeAttribute("controls");
+    play.hidden = replay.hidden = false;
+    play.addEventListener("click", function () { if (audio.paused || audio.ended) start(); else audio.pause(); });
+    replay.addEventListener("click", function () { audio.currentTime = 0; start(); });
+    ["play", "pause", "ended", "timeupdate", "loadedmetadata"].forEach(function (name) { audio.addEventListener(name, show); });
+    audio.addEventListener("error", failed);
+    show();
+    if (asked) {  // after load: the browser clears the focus when it goes to #briefing
+      window.addEventListener("load", function () {
+        note.textContent = "The audio is ready.";
+        play.focus({ preventScroll: true });
+      });
+    }
+  });
+
   // Answer editors: long ones grow with their text; a counter "112 / 500" turns red past the limit.
   function grow(box) {
     box.style.height = "auto";

@@ -4,6 +4,15 @@ One entry per finished milestone, newest first.
 
 ## 0.1.0 (unreleased)
 
+- Dashboard: a **daily briefing** on the queue page, written always and spoken on request. `briefing.py` turns the rows
+  of the queue and the new high and medium fit leads of the latest discover run into a few sentences, most urgent
+  first (a fixed template, no model call; at most 700 characters). The screen names companies; the text for the audio
+  holds counts only, unless `GIGFLOW_BRIEFING_NAMES=1`. `speech.py` makes the audio with ElevenLabs over the standard
+  library, only when "Create audio" is pressed, under the exact text it sends: one request at a time, no retry, no
+  redirect, saved in the data folder by a hash of text, voice, model and format, plain messages for its errors, and
+  the key in no page, log or file. Play, pause and replay work by keyboard; nothing plays by itself. Settings are
+  environment variables only (`ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`); without them the written briefing stays,
+  and `doctor` lists `elevenlabs` as OPTIONAL. Tested against a fake of the API, not yet against the live service.
 - Command line and first run. **`gigflow init`** makes a working setup: the data folder with a copy of the sample
   profile, an empty blocklist and the database, a workspace with the made-up sample kit (only when the folder is new
   or empty) and `~/.gigflow.toml` (a key the file already sets to another folder is kept unless `--force`; other

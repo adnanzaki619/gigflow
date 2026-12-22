@@ -813,7 +813,7 @@ def test_the_dashboard_module_has_no_browser_or_submit_code():
         assert word not in source
     templates = "".join(p.read_text(encoding="utf-8") for p in (Path(serve.__file__).parent / "templates").glob("*.html"))
     # Every form posts to the dashboard itself; the word Submit appears only as his own click on the job site.
-    assert all(a.startswith(("/job/", "/login", "/leads")) for a in re.findall(r'action="([^"]*)"', templates))
+    assert all(a.startswith(("/job/", "/login", "/leads", "/briefing/")) for a in re.findall(r'action="([^"]*)"', templates))
     script = (Path(serve.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
     assert ".submit(" not in script and "fetch(" not in script
 

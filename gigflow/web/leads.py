@@ -97,6 +97,17 @@ def counts(conn: sqlite3.Connection) -> dict[str, Any]:
             "kinds": [(k, kind_label(k), n) for k, n in sorted(kinds.items(), key=lambda x: (-x[1], x[0]))]}
 
 
+def new_matches(conn: sqlite3.Connection, today: date | None = None) -> list[dict[str, Any]]:
+    """The open high and medium fit leads that the latest discover run saw for the first time, best first.
+
+    The latest run is the newest `last_seen` day. A re-check of old job lists (source "list") is not a discover run."""
+    day = conn.execute("SELECT MAX(last_seen) FROM leads WHERE source != 'list'").fetchone()[0]
+    if not day:
+        return []
+    return [l for l in list_leads(conn, today=today)
+            if l["first_seen"] == day and l["fit"] in ("high", "medium") and l["eligible"] and l["source"] != "list"]
+
+
 def get(conn: sqlite3.Connection, lead_id: int, today: date | None = None) -> dict[str, Any]:
     row = conn.execute("SELECT l.rowid AS id, l.* FROM leads l WHERE l.rowid = ?", (lead_id,)).fetchone()
     if row is None:

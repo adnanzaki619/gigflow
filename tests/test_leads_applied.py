@@ -392,7 +392,7 @@ def test_outcome_transitions_are_logged_and_rejected_goes_to_archived(world):
     row = sql(world, "SELECT stage, result, next_action FROM applications WHERE id = ?", JOB)[0]
     assert tuple(row) == ("interview", "interview on 2026-01-20", "")  # the follow-up that was due is done
     html = client.get("/").text
-    assert html.index('id="h-applied"') < html.index("Example Co")  # interview stays in Applied
+    assert html.index('id="h-applied"') < html.index(f'href="/job/{JOB}"')  # interview stays in Applied
     client.post(f"/job/{JOB}/outcome", data={"outcome": "rejected", "on": "2026-01-25"})
     row = sql(world, "SELECT stage, result, next_action FROM applications WHERE id = ?", JOB)[0]
     assert tuple(row) == ("rejected", "rejected on 2026-01-25", "")
